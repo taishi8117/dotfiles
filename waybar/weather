@@ -1,0 +1,42 @@
+#!/bin/sh
+# Weather where Orion is, from wttr.in (located by this connection's IP),
+# every 15 minutes; a continuous script, so a failed fetch (offline, or just
+# after waking before Wi-Fi is back) tries again in 30 s and leaves the last
+# weather on the bar for up to an hour, then hides it. Tooltip, in the network
+# card's style: now, wind, today's range, the next 15 hours in 3-hour steps
+# (temperature and chance of rain or snow), tomorrow, and the place.
+# The answer is kept in the runtime dir for waybar/calendar (sun and moon).
+cache=$XDG_RUNTIME_DIR/wttr.json
+new=$cache.$$                           # one per bar: each copy fetches its own
+while :; do
+  # An answer counts only if it draws (wttr.in can answer 200 with an error page).
+  if curl -sf -m 10 'https://wttr.in/?format=j1' > "$new" && out=$(jq -c --argjson hour "$(date +%-H)" '
+  def desc: .weatherDesc[0].value | ascii_downcase | gsub("^ +| +$"; "");
+  def col: tostring | . + (" " * (5 - length));
+  def lbl($l): "<span color=\"#9A9284\">\($l + (" " * (8 - ($l | length))))</span> ";
+  .current_condition[0] as $c | .nearest_area[0] as $a | .weather as $w
+  # the next five 3-hour slots: the rest of today, then tomorrow
+  | ([$w[0].hourly[] | select((.time | tonumber) / 100 > $hour)] + $w[1].hourly)[0:5] as $next
+  | ($next | map([(.chanceofrain | tonumber), (.chanceofsnow | tonumber)])) as $p
+  | (if any($p[]; .[1] > .[0]) then "snow" else "rain" end) as $wet
+  | { text: "\($c.temp_C)° <span color=\"#9A9284\">\($c | desc | @html)</span>",
+      tooltip: ([
+        lbl("now") + "\($c.temp_C)° \($c | desc | @html) · feels \($c.FeelsLikeC)°",
+        lbl("wind") + "\($c.windspeedKmph) km/h \($c.winddir16Point) · humidity \($c.humidity)%",
+        lbl("today") + "\($w[0].mintempC)°–\($w[0].maxtempC)°",
+        lbl("next") + ($next | map("\((.time | tonumber) / 100 | floor | tostring | if length < 2 then "0" + . else . end)h" | col) | join("")),
+        lbl("") + ($next | map("\(.tempC)°" | col) | join("")),
+        lbl($wet) + ($p | map("\(max)%" | col) | join("")),
+        lbl("tomorrow") + "\($w[1].mintempC)°–\($w[1].maxtempC)° · \($w[1].hourly[4] | desc | @html)",
+        lbl("place") + ("\($a.areaName[0].value), \($a.country[0].value)" | @html)
+      ] | join("\n")) }
+  ' "$new" 2>/dev/null) && [ -n "$out" ]; then
+    mv "$new" "$cache"
+    printf '%s\n' "$out"                # a closed bar ends the script (SIGPIPE)
+    sleep 900
+  else
+    rm -f "$new"
+    [ -n "$(find "$cache" -mmin -60 2>/dev/null)" ] || echo   # over an hour old: hide
+    sleep 30
+  fi
+done

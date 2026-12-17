@@ -1,0 +1,5 @@
+#!/bin/sh
+# Exits 0 when the laptop lid is closed. PAM runs it before the fingerprint
+# step (system/install-lid-fingerprint.sh), which is skipped while the lid,
+# and the reader with it, is shut.
+grep -qs closed /proc/acpi/button/lid/*/state

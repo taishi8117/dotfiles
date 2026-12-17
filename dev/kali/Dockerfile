@@ -30,7 +30,6 @@ ENV TERM xterm-256color
 
 ADD . /root/dotfiles
 ENV HOME /root
-ENV ZPLUG_HOME /root/.zplug
 ENV DOTFILES_DOCKER true
 WORKDIR /root/dotfiles
 

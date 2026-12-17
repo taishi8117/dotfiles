@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""Draw Orion's wallpaper and lock image: the eight brightest stars of Orion as
+dim dots on the Senri night ground. Standard library only.
+
+The desktop also has Orion's neighbours (the Winter Hexagon, the Hyades and
+Pleiades, Lepus), fainter than Orion, and the sky leans as the real one does
+where Orion is: on its side as it rises, upright when highest, the other way
+as it sets (the place comes from waybar/weather's answer; without it, upright).
+
+  orion-sky [OUTDIR] [WIDTHxHEIGHT]   (default ~/.local/share/backgrounds 3840x2400:
+                                       16:10, sharp on the 4K monitor, shrunk on the laptop)
+  orion-sky --follow                  (sway starts it) keep the desktop's lean current:
+                                       every 10 minutes, redrawn once it has moved 2 degrees
+
+orion-desktop.png  small, upper right, for the desktop.
+orion-lock.png     larger, centred on Alnilam, joined by the usual stick figure in
+                   hairlines that stop short of each star. Alnilam itself is left
+                   out: swaylock draws it as its indicator (swaylock/config), at the
+                   centre of every screen, so the star and the indicator always line up.
+"""
+import datetime as dt
+import json
+import math
+import os
+import struct
+import subprocess
+import sys
+import time
+import zlib
+
+GROUND = (0x0E, 0x0D, 0x0B)
+SCENE = (1440, 900)       # logical units every scene is laid out in (16:10)
+CREAM = (0xEF, 0xEC, 0xE1)
+# name, right ascension (hours), declination (degrees), magnitude
+ORION = [('Betelgeuse', 5.919, 7.41, 0.50), ('Bellatrix', 5.419, 6.35, 1.64),
+         ('Meissa', 5.585, 9.93, 3.39), ('Mintaka', 5.533, -0.30, 2.23),
+         ('Alnilam', 5.603, -1.20, 1.69), ('Alnitak', 5.679, -1.94, 1.77),
+         ('Saiph', 5.796, -9.67, 2.09), ('Rigel', 5.242, -8.20, 0.13)]
+# shoulders, head, belt, and down to the feet
+LINES = [('Betelgeuse', 'Bellatrix'), ('Betelgeuse', 'Meissa'), ('Bellatrix', 'Meissa'),
+         ('Betelgeuse', 'Alnitak'), ('Bellatrix', 'Mintaka'), ('Mintaka', 'Alnilam'),
+         ('Alnilam', 'Alnitak'), ('Alnitak', 'Saiph'), ('Mintaka', 'Rigel')]
+HAIRLINE = (0x3A, 0x35, 0x2F)
+# Neighbours on the desktop, drawn fainter than Orion: the Winter Hexagon, the
+# Hyades and Pleiades in Taurus, Lepus below, Eridanus beside, and Orion's sword.
+NEIGHBOURS = [('Sirius', 6.752, -16.72, -1.46), ('Procyon', 7.655, 5.22, 0.34),
+              ('Aldebaran', 4.599, 16.51, 0.85), ('Pollux', 7.755, 28.03, 1.14),
+              ('Castor', 7.577, 31.89, 1.58), ('Capella', 5.278, 46.00, 0.08),
+              ('Elnath', 5.438, 28.61, 1.65), ('Alhena', 6.629, 16.40, 1.93),
+              ('Mirzam', 6.378, -17.96, 1.98), ('Adhara', 6.977, -28.97, 1.50),
+              ('Wezen', 7.140, -26.39, 1.83), ('Arneb', 5.546, -17.82, 2.58),
+              ('Nihal', 5.471, -20.76, 2.81), ('Cursa', 5.131, -5.09, 2.78),
+              ('Hatysa', 5.590, -5.91, 2.77), ('Ain', 4.477, 19.18, 3.53),
+              ('Prima Hyadum', 4.330, 15.63, 3.65), ('Chamukuy', 4.478, 15.87, 3.40),
+              ('Alcyone', 3.791, 24.11, 2.87), ('Atlas', 3.819, 24.05, 3.62),
+              ('Electra', 3.748, 24.11, 3.70), ('Maia', 3.763, 24.37, 3.87),
+              ('Merope', 3.772, 23.95, 4.18), ('Taygeta', 3.754, 24.47, 4.29),
+              ('Tabit', 4.830, 6.96, 3.19)]
+
+
+def lean(when, lat, lon, ra, dec):
+    """The parallactic angle (degrees) of a star at ra/dec, seen from lat/lon:
+    how far its north turns from straight up. Negative rising, 0 when highest."""
+    days = (when - dt.datetime(2000, 1, 1, 12, tzinfo=dt.timezone.utc)).total_seconds() / 86400
+    hour_angle = math.radians((280.46061837 + 360.98564736629 * days + lon) % 360 - ra * 15)
+    phi, delta = math.radians(lat), math.radians(dec)
+    return math.degrees(math.atan2(math.sin(hour_angle), math.tan(phi) * math.cos(delta)
+                                   - math.sin(delta) * math.cos(hour_angle)))
+
+
+def here():
+    """Latitude and longitude from waybar/weather's last answer, or None."""
+    try:
+        area = json.load(open(os.path.join(os.environ['XDG_RUNTIME_DIR'], 'wttr.json')))['nearest_area'][0]
+        return float(area['latitude']), float(area['longitude'])
+    except (KeyError, OSError, ValueError, IndexError, TypeError):
+        return None
+
+
+def projector(scene, angle):
+    """Where a point of the sky lands, in the scene's SCENE (1440x900) logical units:
+    a gnomonic projection about the centre star (east on the left, as seen in
+    the sky), turned clockwise by angle. A point more than ~84 degrees away
+    (behind the view) lands far off along its true bearing, so a direction
+    from it is still right (shooting-stars uses this for shower radiants)."""
+    (cx, cy), per_deg, (ra0, dec0) = scene[:3]
+    a0, d0, turn = math.radians(ra0 * 15), math.radians(dec0), math.radians(angle)
+
+    def project(ra, dec):
+        a, d = math.radians(ra * 15), math.radians(dec)
+        c = max(0.1, math.sin(d0) * math.sin(d) + math.cos(d0) * math.cos(d) * math.cos(a - a0))
+        xi = math.degrees(math.cos(d) * math.sin(a - a0) / c) * -per_deg
+        eta = math.degrees((math.cos(d0) * math.sin(d) - math.sin(d0) * math.cos(d) * math.cos(a - a0)) / c) * -per_deg
+        return (cx + xi * math.cos(turn) - eta * math.sin(turn),
+                cy + xi * math.sin(turn) + eta * math.cos(turn))
+    return project
+
+
+def draw(path, width, height, scene, stars=ORION, faint=(), angle=0.0):
+    """scene: centre (x, y) in SCENE (1440x900) logical units, pixels per degree, the
+    star the scene is centred on, a size rule, stars to leave out, and whether
+    to draw the lines. faint: more stars, drawn at half Orion's strength.
+    angle: degrees the sky turns clockwise about the centre."""
+    size, skip, lines = scene[3:]
+    s = width / SCENE[0]
+    img = bytearray(bytes(GROUND) * (width * height))
+
+    def blend(px, py, colour, a):
+        if a > 0 and 0 <= px < width and 0 <= py < height:
+            i = (py * width + px) * 3
+            img[i:i + 3] = bytes(round(g * (1 - a) + c * a) for g, c in zip(img[i:i + 3], colour))
+
+    project = projector(scene, angle)
+    pos = {name: tuple(v * s for v in project(ra, dec)) for name, ra, dec, mag in list(stars) + list(faint)}
+    gap, half = 9 * s, 0.5 * s  # lines stop 9 px short of a star; 1 px wide
+    for a, b in LINES if lines else ():
+        (x1, y1), (x2, y2) = pos[a], pos[b]
+        length = ((x2 - x1) ** 2 + (y2 - y1) ** 2) ** 0.5
+        ux, uy = (x2 - x1) / length, (y2 - y1) / length
+        for py in range(int(min(y1, y2)) - 2, int(max(y1, y2)) + 3):
+            for px in range(int(min(x1, x2)) - 2, int(max(x1, x2)) + 3):
+                dx, dy = px + 0.5 - x1, py + 0.5 - y1
+                t = dx * ux + dy * uy
+                if gap <= t <= length - gap:
+                    blend(px, py, HAIRLINE, min(1.0, max(0.0, half + 0.5 - abs(dx * uy - dy * ux))))
+    for name, ra, dec, mag, strength in [(*st, 1.0) for st in stars] + [(*st, 0.5) for st in faint]:
+        if name in skip:
+            continue
+        x, y = pos[name]
+        r = size(mag) * s / 2 * (0.75 if strength < 1 else 1)
+        alpha = max(0.28, 0.62 - mag * 0.1) * strength
+        for py in range(int(y - r - 1), int(y + r + 2)):
+            for px in range(int(x - r - 1), int(x + r + 2)):
+                cover = min(1.0, max(0.0, r + 0.5 - ((px + 0.5 - x) ** 2 + (py + 0.5 - y) ** 2) ** 0.5))
+                blend(px, py, CREAM, alpha * cover)
+    rows = b''.join(b'\0' + bytes(img[y * width * 3:(y + 1) * width * 3]) for y in range(height))
+
+    def chunk(kind, data):
+        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+    with open(path, 'wb') as f:
+        f.write(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0))
+                + chunk(b'IDAT', zlib.compress(rows, 9)) + chunk(b'IEND', b''))
+
+
+DESKTOP = ((1060, 380), 11, (5.58, -0.5), lambda m: max(2.0, 5 - m * 0.9), (), False)
+
+
+DESKTOP_PNG = 'orion-desktop.png'
+
+
+def angle_now():
+    """The desktop's lean now, or None while the place isn't known yet."""
+    place = here()
+    return lean(dt.datetime.now(dt.timezone.utc), *place, *DESKTOP[2]) if place else None
+
+
+def follow(out, width, height):
+    """Redraw the desktop when the sky has leaned 2 degrees further, and have
+    sway show it. Looks every minute (a file read; the clock it sleeps on
+    stops in suspend, so a long sleep would leave the lean stale after
+    resume). Until the place is known (waybar/weather fetches it after login)
+    the last image stays. Ends with sway, which removes its socket as it exits.
+    The path and ground colour are 40-look.conf's "output * bg", which a sway
+    reload reads again (this keeps that file current)."""
+    path, shown = os.path.join(out, DESKTOP_PNG), None
+    ground = '#%02X%02X%02X' % GROUND
+    sock = os.environ.get('SWAYSOCK', '')
+    while os.path.exists(sock):
+        angle = angle_now()
+        if angle is not None and (shown is None or abs(angle - shown) >= 2):
+            tmp = f'{path}.{os.getpid()}.png'
+            try:
+                draw(tmp, width, height, DESKTOP, faint=NEIGHBOURS, angle=angle)
+                os.replace(tmp, path)
+                shown = angle
+            except OSError:                    # disk full, folder gone: try next time
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+            else:
+                subprocess.run(['swaymsg', '-q', 'output', '*', 'bg', path, 'fill', ground])
+        time.sleep(60)
+
+
+def main():
+    args = [a for a in sys.argv[1:] if a != '--follow']
+    out = args[0] if args else os.path.expanduser('~/.local/share/backgrounds')
+    width, height = map(int, (args[1] if len(args) > 1 else '3840x2400').split('x'))
+    os.makedirs(out, exist_ok=True)
+    if '--follow' in sys.argv:
+        return follow(out, width, height)
+    draw(os.path.join(out, DESKTOP_PNG), width, height, DESKTOP, faint=NEIGHBOURS, angle=angle_now() or 0.0)
+    draw(os.path.join(out, 'orion-lock.png'), width, height,
+         ((720, 450), 19, (5.603, -1.20), lambda m: max(2.5, 6 - m * 1.1), ('Alnilam',), True))
+
+
+if __name__ == '__main__':
+    main()

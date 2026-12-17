@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Moshi
+Comment=Moshi client (local web page)
+Exec=sh -c "exec ~/.config/sway/moshi"
+Terminal=false

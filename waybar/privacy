@@ -1,0 +1,22 @@
+#!/bin/sh
+# Shown only while something records: "mic", "cam" and/or "screen", in red.
+# Tooltip names the apps. Mic and screen from PipeWire; the camera from
+# processes holding /dev/video* (Chrome opens it directly, not via PipeWire).
+pw=$(pw-dump 2>/dev/null)
+mic=$(printf '%s' "$pw" | jq -r '[.[] | select(.type == "PipeWire:Interface:Node") | .info
+  | select(.props["media.class"] == "Stream/Input/Audio" and .state == "running")
+  | .props["application.name"] // .props["node.name"]
+  | select(test("pavucontrol|PulseAudio Volume Control"; "i") | not)] | unique | join(", ")')
+screen=$(printf '%s' "$pw" | jq -r '[.[] | select(.type == "PipeWire:Interface:Node") | .info
+  | select((.props["node.name"] // "") | startswith("xdpw")) | select(.state == "running")] | length')
+# One find over every process's open files (a readlink per file was 5000
+# processes every 3 s: most of a CPU core).
+cam=$(find /proc/[0-9]*/fd -maxdepth 1 -lname '/dev/video*' 2>/dev/null | cut -d/ -f3 | sort -u \
+      | while read -r p; do cat "/proc/$p/comm" 2>/dev/null; done \
+      | grep -v -x -E 'pipewire|wireplumber' | sort -u | paste -sd, -)
+jq -nc --arg mic "$mic" --arg cam "$cam" --arg screen "${screen:-0}" '
+  [ if $mic != "" then ["mic", "microphone: " + $mic] else empty end,
+    if $cam != "" then ["cam", "camera: " + $cam] else empty end,
+    if ($screen | tonumber) > 0 then ["screen", "screen is being shared"] else empty end ]
+  | select(length > 0) | {text: map(.[0]) | join(" "), tooltip: map(.[1] | @html) | join("\n")}'
+exit 0

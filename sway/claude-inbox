@@ -1,0 +1,144 @@
+#!/bin/sh
+# Claude Code inbox: the agents Moshi tracks (moshi-hook chief agents) on each
+# host, read where they run. One rule sorts them, for the picker and the
+# notifications:
+#   blocked  waits on you (an approval, a question, a plan)
+#   unseen   finished, and you haven't looked yet
+#   working  busy
+#   idle     nothing new
+#
+#   claude-inbox list   rows: host<TAB>tab<TAB>state<TAB>name, state order; the
+#                       name is the tmux window's (Moshi's title if it has none).
+#                       A row about the host itself has "-" as its tab: read
+#                       with IFS=tab collapses an empty field and shifts the rest.
+#   claude-inbox select HOST TAB
+#                       make TAB its tmux session's current window; print the
+#                       title tmux then gives that session's terminals
+#   claude-inbox watch  notify when an agent finishes or starts waiting on you;
+#                       clicking the notification goes to it (claude-inbox.service)
+#
+# A host that doesn't answer is "unreachable"; one that answers with something
+# that isn't Moshi's list (moshi-hook missing, or its output changed) is
+# "unreadable". The watcher says so once instead of going quiet: at once when
+# unreadable, after 5 minutes when unreachable (a Wi-Fi blip or a wake from
+# sleep stays quiet).
+#
+# HOSTS: "local" (this machine, if moshi-hook is installed here) and SSH hosts.
+# Remote hosts are read over one shared SSH connection (kept 15 minutes), never
+# with the 1Password agent, so polling can't raise a prompt.
+set -u
+HOSTS="local dev-horus-03"
+TAB=$(printf '\t')
+# Moshi's agents, then the tmux window names, in one call per host.
+REMOTE='$HOME/.local/bin/moshi-hook chief agents --json; echo @@tmux
+  tmux list-windows -a -F "#{session_name}:#{window_index} #{window_name}" 2>/dev/null; true'
+SSH_OPTS="-o BatchMode=yes -o IdentityAgent=none -o ConnectTimeout=5 \
+  -o ControlMaster=auto -o ControlPersist=15m \
+  -o ControlPath=${XDG_RUNTIME_DIR:-/tmp}/claude-inbox-%C"
+
+run() {   # run HOST COMMAND: a shell command on that host
+  if [ "$1" = local ]; then sh -c "$2"
+  else
+    # shellcheck disable=SC2086
+    timeout 10 ssh -n $SSH_OPTS "$1" "$2"
+  fi 2>/dev/null
+}
+
+agents() {   # agents HOST: Moshi's JSON, @@tmux, then "tab name" lines
+  if [ "$1" = local ] && [ ! -x "$HOME/.local/bin/moshi-hook" ]; then return 0; fi
+  run "$1" "$REMOTE"
+}
+
+select_tab() {
+  # Only a host listed above, and only "session:index", reach a shell: a
+  # notification's tag names them, and any program can send notifications.
+  case " $HOSTS " in *" $1 "*) ;; *) return 1 ;; esac
+  printf '%s' "$2" | grep -Eqx '[A-Za-z0-9_.-]+:[0-9]+' || return 1
+  run "$1" "tmux select-window -t $2 && [ \"\$(tmux show -gv set-titles)\" = on ] &&
+    tmux display-message -p -t $2 \"\$(tmux show -gv set-titles-string)\"" || true
+}
+
+list() {
+  for h in $HOSTS; do
+    out=$(agents "$h") || { printf '%s\t-\tunreachable\t\n' "$h"; continue; }
+    [ "$h" = local ] && [ -z "$out" ] && continue   # no moshi-hook here
+    json=${out%%@@tmux*}
+    # Exactly Moshi's shape, or it is unreadable: one JSON value with an items
+    # list (an empty answer has none).
+    printf '%s\n' "$json" | jq -nr --arg h "$h" --arg names "${out#*@@tmux}" '
+      input | if (.items | type) != "array" then error("not the Moshi list") else . end
+      | ($names | split("\n") | map(select(test("^\\S+ ")) | capture("^(?<t>\\S+) (?<n>.*)$")
+       | {(.t): .n}) | add // {}) as $win
+      | .items[] | select(.status != null)
+      | [ $h, .tabId,
+          (if .status == "blocked" then "blocked"
+           elif .status == "working" then "working"
+           elif .unseen then "unseen" else "idle" end),
+          (($win[.tabId] // .title // "") | gsub("[\t\n]"; " ")) ] | @tsv' 2>/dev/null \
+      || printf '%s\t-\tunreadable\t\n' "$h"
+  done | awk -F'\t' '
+    BEGIN { o["blocked"] = 1; o["unseen"] = 2; o["working"] = 3; o["idle"] = 4; o["unreachable"] = 5; o["unreadable"] = 5 }
+    { print o[$3] "\t" $0 }' | sort -t "$TAB" -k1,1n -s | cut -f2-
+}
+
+notify() {   # notify HOST TAB STATE NAME: clicking it goes to that agent
+  case $3 in
+    unreadable)
+      notify-send -c orion -a claude -u critical "Claude inbox can't read $1's agents" \
+        "moshi-hook there is missing or its list changed; no Claude notifications from $1 until it reads again."
+      return ;;
+    down)
+      notify-send -c orion -a claude -u critical "Claude inbox can't reach $1" \
+        "No answer for 5 minutes; no Claude notifications from $1 until it answers again."
+      return ;;
+  esac
+  case $3 in blocked) what="needs you" ;; *) what="finished" ;; esac
+  # The stack tag names the agent: a newer note on it replaces this one, and
+  # the notification list (settings notifications) routes by it.
+  ( a=$(notify-send -c orion -a claude -h "string:x-dunst-stack-tag:claude $1 $2" \
+          -A default=open "${4:-$2} $what" "$1 · $2")
+    [ "$a" = default ] && exec ~/.config/sway/settings claude-go "$1" "$2" ) &
+}
+
+# Every 30 s, notify for each agent that newly finished or newly waits on you.
+# A host's first answer only sets what is already known, and a host that can't
+# be reached or read keeps its last rows, so coming back doesn't repeat old
+# news. Becoming unreadable is said once; so is 10 rounds (5 minutes) in a row
+# unreachable, counted in a "down" row.
+watch() {
+  prev=$(mktemp) cur=$(mktemp) new=$(mktemp)
+  trap 'rm -f "$prev" "$cur" "$new"; exit' EXIT INT TERM
+  while :; do
+    list > "$new"
+    # This round's rows, a mark for each host that answered, the last rows of
+    # each host that didn't, and how many rounds in a row each was unreachable.
+    awk -F'\t' -v hosts="$HOSTS" '
+      FILENAME == ARGV[1] { if ($3 == "down") rounds[$1] = $4; else { p[++n] = $0; ph[n] = $1 }; next }
+      $3 == "unreachable" { down[$1] = 1; gone[$1] = 1; next }
+      $3 == "unreadable" { down[$1] = 1; print; next }
+      { print }
+      END {
+        split(hosts, hs, " ")
+        for (i in hs) if (!(hs[i] in down)) print hs[i] "\t-\tup\t"
+        for (h in gone) print h "\t-\tdown\t" rounds[h] + 1
+        for (i = 1; i <= n; i++) if (ph[i] in down && p[i] !~ /\tunreadable\t/) print p[i]
+      }' "$prev" "$new" > "$cur"
+    awk -F'\t' '
+      FILENAME == ARGV[1] { if ($3 == "up") known[$1] = 1; had[$1 FS $2 FS $3] = 1; next }
+      ($3 == "blocked" || $3 == "unseen") && ($1 in known) && !(($1 FS $2 FS $3) in had) ||
+      $3 == "unreadable" && !(($1 FS $2 FS $3) in had) ||
+      $3 == "down" && $4 == 10
+    ' "$prev" "$cur" | while IFS="$TAB" read -r host tab state name; do
+      notify "$host" "$tab" "$state" "$name"
+    done
+    mv "$cur" "$prev"; cur=$(mktemp)
+    sleep 30
+  done
+}
+
+case ${1:-} in
+  list)   list ;;
+  select) select_tab "$2" "$3" ;;
+  watch)  watch ;;
+  *)      echo "usage: claude-inbox list | select HOST TAB | watch" >&2; exit 2 ;;
+esac

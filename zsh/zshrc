@@ -11,81 +11,70 @@
 #zmodload zsh/zprof
 
 #===============================================================================
-# 1: ZPLUG CONFIGURATION
+# 1: PLUGINS
 #===============================================================================
 
-  # NOTE(DOCKER): HERE I ASSUME ZPLUG IS INSTALLED
-  # Install zplug if it's not installed
-      #
-  #if [[ ! -d $ZPLUG_HOME && -z "$DOTFILES_DOCKER" ]]; then
-  #  curl -sL --proto-redir -all,https https://raw.githubusercontent.com/zplug/installer/master/installer.zsh| zsh
-  #fi
-  
-  # Init zplug
-  source $ZPLUG_HOME/init.zsh
+  # Plugins are plain git clones under $ZSH_PLUGIN_DIR (set in zshenv), cloned
+  # and updated by zsh/install.sh (`make zsh_install`). A missing plugin is
+  # skipped, so a fresh machine still gets a working shell, and named once at
+  # the end, so an old checkout pulling this one learns what to run.
+  _zmissing=()
+  _zplugin() {
+    if [[ -r $ZSH_PLUGIN_DIR/$1 ]]; then source "$ZSH_PLUGIN_DIR/$1"; else _zmissing+=(${1%%/*}); fi
+  }
 
-  # NOTE(DOCKER): HERE I DON'T SELF MANAGE ZPLUG
-  ## Let zplug manage zplug for easy updating
-  #zplug "taishi8117/zplug", hook-build:'zplug --self-manage'
+  # Oh-My-Zsh libraries and plugins expect these.
+  ZSH="$ZSH_PLUGIN_DIR/ohmyzsh"
+  ZSH_CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/ohmyzsh"
+  [[ -d $ZSH_CACHE_DIR/completions ]] || mkdir -p "$ZSH_CACHE_DIR/completions"
+  fpath=("$ZSH_CACHE_DIR/completions" $fpath)
 
-  # *Note*:
-  #
-  #   Oh-My-Zsh libs and plugins will fail to clone/load if your
-  #   global git config has `transfer.fsckObjects` set to `true`.
-  #
-  #   Set it to `false` during zplug's initial install and anytime you run
-  #   `zplug update`
-  
-  
+  # Color settings (the theme and Oh-My-Zsh plugins use $fg/$bg)
+  autoload -Uz colors; colors
+
+  # Oh-My-Zsh plugins to load; git ones only when git exists.
+  _omz_plugins=(colorize colored-man-pages virtualenv nmap mercurial docker)
+  (( $+commands[git] )) && _omz_plugins+=(git)
+
+  # A plugin's completion functions live in its directory or completions/.
+  for _p in $_omz_plugins; do
+    fpath=("$ZSH/plugins/$_p" "$ZSH/plugins/$_p/completions"(N/) $fpath)
+  done
+
+  # Completion: one compinit, cached in ~/.zcompdump; compinit rebuilds the
+  # dump itself when the set of completion functions changes. It runs before
+  # the plugins so their `compdef` calls take effect. -i: see the root/sudo
+  # note in section 4.
+  autoload -Uz compinit; compinit -i
+
+  # Oh-My-Zsh libraries (functions.zsh: take, mkcd, open_command, alias_value, ...
+  # which the plugins call)
+  _zplugin ohmyzsh/lib/functions.zsh
+  _zplugin ohmyzsh/lib/completion.zsh
+  (( $+commands[git] )) && _zplugin ohmyzsh/lib/git.zsh
+
+  for _p in $_omz_plugins; do
+    _zplugin ohmyzsh/plugins/$_p/$_p.plugin.zsh
+  done
+  unset _p _omz_plugins
+
   # External plugins
-  zplug "zsh-users/zsh-syntax-highlighting", defer:2
-  zplug "zsh-users/zsh-autosuggestions"
-  zplug "djui/alias-tips"
-
-  # Oh-My-Zsh libraries
-  zplug "lib/completion", from:oh-my-zsh
-  zplug "lib/git", from:oh-my-zsh, if:"(( $+commands[git] ))"
-
-  # Oh-My-Zsh plugins
-  zplug "plugins/colorize", from:oh-my-zsh
-  zplug "plugins/colored-man-pages", from:oh-my-zsh
-  zplug "plugins/git", from:oh-my-zsh, if:"(( $+commands[git] ))",  defer:0
-  zplug "plugins/virtualenv", from:oh-my-zsh
-  zplug "plugins/nmap", from:oh-my-zsh
-  zplug "plugins/mercurial", from:oh-my-zsh
-  zplug "plugins/docker", from:oh-my-zsh
-
+  _zplugin zsh-autosuggestions/zsh-autosuggestions.zsh
+  _zplugin alias-tips/alias-tips.plugin.zsh
 
   # Zsh theme
-  zplug "${DOTFILES_ZSH_BASE}/themes", from:local, as:theme, use:"sirius-pygmalion.zsh"
+  source "${DOTFILES_ZSH_BASE}/themes/sirius-pygmalion.zsh"
 
-
-  # Install plugins if there are plugins that have not been installed
-  if ! zplug check --verbose; then
-      if [[ -z "${DOTFILES_DOCKER}" ]]; then
-          printf "Install? [y/N]: "
-          if read -q; then
-              echo; zplug install
-          fi
-      else
-          zplug install
-      fi
-  fi
-
-  # Then, source plugins and add commands to $PATH
-  #
-  # Uncomment below to get verbose output from zplug
-  # zplug load --verbose
-  zplug load
+  # Syntax highlighting must load last (after compinit and other widgets).
+  _zplugin zsh-syntax-highlighting/zsh-syntax-highlighting.zsh
+  (( $#_zmissing )) && print -u2 "zsh: missing plugins (${(j:, :)${(@u)_zmissing}}); run make zsh_install in the dotfiles"
+  unfunction _zplugin; unset _zmissing
 
 
 #===============================================================================
 # 2: BASIC OPTIONS
 #===============================================================================
 #
-  # Color settings
-  autoload -Uz colors; colors
-
   # This shuold be sourced for Bash too
   set -o emacs
 
@@ -98,9 +87,11 @@
   cdpath=(~) # どこからでも参照できるディレクトリパス
   setopt no_beep
 
-  # backspace,deleteキーを使えるように
-  #stty erase ^H
-  #bindkey "^[[3~" delete-char
+  # Delete / Home / End: Ubuntu's /etc/zsh/zshrc binds these, Fedora's does
+  # not (Delete typed "~"). Sequences as sent by Alacritty and by tmux.
+  bindkey "^[[3~" delete-char
+  bindkey "^[[H" beginning-of-line "^[[1~" beginning-of-line
+  bindkey "^[[F" end-of-line "^[[4~" end-of-line
 
   # 区切り文字の設定
   autoload -Uz select-word-style
@@ -137,20 +128,9 @@
 # 4: COMPLETION OPTIONS
 #===============================================================================
 
-  # TODO: Compinit on root issue: https://github.com/zplug/zplug/issues/397
-  # 
-  # The following work around can suppress the warning when `sudo -s`, but
-  # as the directory permissions are messed up, you will get more errers when
-  # you log back into your non-root account.
-  #
-  #   # maybe better to run compaudit | xargs sudo {chmod,chown} -R
-  #   sudo chmod -R 755 /usr/local/share/zsh
-  #   sudo chown -R root:root /usr/local/share/zsh
-  #   sudo chmod -R 755 ${HOME}/.zplug
-  #   sudo chown -R root:root ${HOME}/.zplug
-  #
-  # For now, accept the warning or always prepend `sudo`, which is actually safer.
-  autoload -Uz compinit; compinit -i
+  # compinit runs in section 1 with -i. Under `sudo -s` the plugin directories
+  # belong to the normal user, which compaudit calls insecure; -i skips them
+  # silently instead of prompting. Prefer prefixing commands with sudo.
 
   setopt auto_list  # 補完候補が複数ある時に、一覧表示
   setopt auto_menu  # 補完候補が複数あるときに自動的に一覧表示する
@@ -253,7 +233,8 @@ ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE="fg=23"
   #: ${ZSH_HIGHLIGHT_STYLES[redirection]:=none}
   #: ${ZSH_HIGHLIGHT_STYLES[comment]:=fg=black,bold}
 
-  if zplug check zsh-users/zsh-syntax-highlighting; then
+  # Loaded in section 1.
+  if (( ${+ZSH_HIGHLIGHT_STYLES} )); then
     ZSH_HIGHLIGHT_STYLES[default]='none'
     ZSH_HIGHLIGHT_STYLES[unknown-token]='fg=red'
     ZSH_HIGHLIGHT_STYLES[reserved-word]='fg=yellow'

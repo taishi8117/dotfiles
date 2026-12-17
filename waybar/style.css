@@ -1,0 +1,43 @@
+/* Orion bar. Palette in sway/config.d/40-look.conf. */
+* {
+  font-family: "Ioskeley Mono Term", monospace;
+  font-size: 13px;
+  min-height: 0;
+  border: none;
+  border-radius: 0;
+}
+window#waybar {
+  background: #0E0D0B;
+  color: #EFECE1;
+  border-top: 1px solid #2E2A25;
+}
+/* GTK centres the font's line box, which leaves the text 1 px high in this bar
+   (measured: 8 px above the digits, 10 below). Push every label down 1 px. */
+window#waybar label { padding-top: 2px; }
+/* Hover cards look like notification cards (dunst/dunstrc): same ground and
+   frame, same font size (10 pt) and padding (10 px, 14 px at the sides). */
+tooltip { background: #23211F; border: 1px solid #4E4942; padding: 0; }
+tooltip label { color: #EFECE1; font-size: 10pt; padding: 10px 14px; }
+
+/* Workspace numbers are GTK buttons: strip the theme's minimum width, outline
+   and shadows so "1" sits 14 px from the left edge, the same as the clock's
+   distance from the right edge. */
+#workspaces { padding-left: 8px; }
+#workspaces button {
+  min-width: 0; margin: 0; padding: 0 6px;
+  color: #9A9284; background: none; box-shadow: none; outline: none; text-shadow: none;
+}
+#workspaces button.focused { color: #8FA07A; font-weight: bold; }
+#workspaces button.urgent { color: #D27C70; }
+#workspaces button:hover { background: #1C1A17; }
+#mode { color: #8FA07A; padding: 0 8px; }
+
+/* Groups are separated by a hairline; items inside a group by a space. */
+#custom-privacy, #custom-nowplaying, #net, #sys, #custom-dnd, #custom-awake, #custom-weather, #world, #custom-clock { padding: 0 14px; border-left: 1px solid #2E2A25; }
+#custom-net, #custom-vpn, #custom-sys, #custom-world { padding: 0 4px; }
+#custom-dnd, #custom-awake { color: #8FA07A; }
+#custom-privacy { color: #D27C70; font-weight: bold; }
+/* Now playing: a long title scrolls in a fixed width ("♪ " + 32 cells of
+   8 px; waybar/nowplaying WIDTH), so scrolling can't shift the bar; a short
+   one takes only its own width. */
+#custom-nowplaying.long { min-width: 272px; }

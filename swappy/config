@@ -1,0 +1,7 @@
+# swappy, the screenshot editor on Cmd+Shift+S (sway/config.d/50-keybindings.conf).
+# Ctrl+C copies, Ctrl+S saves here; either closes the window, as Flameshot did.
+[Default]
+save_dir=$HOME/Pictures/Screenshots
+save_filename_format=%Y%m%d-%H%M%S.png
+early_exit=true
+text_font=Ioskeley Mono Term

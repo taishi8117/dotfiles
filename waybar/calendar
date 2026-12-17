@@ -1,0 +1,81 @@
+#!/bin/sh
+# Mini calendar: a card above the clock (click it in the bar), today in koke,
+# weekends in stone, weeks from Sunday (en_US). Beside the month, today: the
+# weekday, week and day of the year, sunrise, sunset and the moon (from the
+# weather module's last wttr.in answer, when it is today's). Scrolling on the
+# clock moves a month back or forward; a click comes back to this month.
+#   calendar         this month
+#   calendar prev    the month before the one shown
+#   calendar next    the month after
+# The card is a dunst notification (dunst/dunstrc [calendar]): each one
+# replaces the last, closes after 15 s or on a click, and skips history.
+f=$XDG_RUNTIME_DIR/calendar-offset
+off=$(cat "$f" 2>/dev/null)
+case $off in -[0-9]*|[0-9]*) case ${off#-} in *[!0-9]*) off=0 ;; esac ;; *) off=0 ;; esac
+case ${1:-} in
+  prev) off=$((off - 1)) ;;
+  next) off=$((off + 1)) ;;
+  *)    off=0 ;;
+esac
+echo "$off" > "$f"
+
+# The 15th is safe to step months from (no 31st that a short month lacks).
+first=$(date -d "$(date +%Y-%m-15) $off month" +%Y-%m-01)
+title=$(date -d "$first" '+%B %Y')
+start=$(date -d "$first" +%w)                       # 0 = Sunday
+days=$(date -d "$first +1 month -1 day" +%d)
+today=$([ "$off" = 0 ] && date +%-d || echo 0)
+
+# Today's lines, one per grid row from the title down; "|" splits a stone
+# label from its value. The card fits about 39 columns: 20 of grid, a gap of
+# 2, then at most 17 here. wttr.in gives 12-hour times ("04:30 PM"); date
+# turns them to 24-hour. The moon: its phase's emoji and how much is lit (a
+# phase's name, "waning crescent", doesn't fit beside the emoji).
+year_days=$(date -d "$(date +%Y)-12-31" +%-j)
+sun=$(jq -r --arg d "$(date +%F)" '.weather[0] | select(.date == $d) | .astronomy[0]
+        | .sunrise, .sunset,
+          ({"New Moon": "🌑", "Waxing Crescent": "🌒", "First Quarter": "🌓", "Waxing Gibbous": "🌔",
+            "Full Moon": "🌕", "Waning Gibbous": "🌖", "Last Quarter": "🌗", "Waning Crescent": "🌘"}[.moon_phase] // "")
+            + " moon \(.moon_illumination)%"' \
+      "$XDG_RUNTIME_DIR/wttr.json" 2>/dev/null)
+info="|$(date +%A)
+week|$(date +%-V)
+day|$(date +%-j) of $year_days
+|"
+if [ -n "$sun" ]; then
+  info="$info
+sunrise|$(date -d "$(echo "$sun" | sed -n 1p)" +%H:%M)
+sunset |$(date -d "$(echo "$sun" | sed -n 2p)" +%H:%M)
+|$(echo "$sun" | sed -n 3p)"
+fi
+
+body=$(printf '%s\n' "$info" | awk -F'|' -v title="$title" -v start="$start" -v days="$days" -v today="$today" '
+  function esc(s) { gsub(/&/, "\\&amp;", s); gsub(/</, "\\&lt;", s); gsub(/>/, "\\&gt;", s); return s }
+  { side[NR - 1] = ($1 == "" ? "" : stone esc($1) "</span> ") esc($2) }
+  BEGIN { stone = "<span color=\"#9A9284\">"; koke = "<span color=\"#8FA07A\"><b>" }
+  END {
+    # Grid rows with their visible width (20 columns), padded before the side.
+    row[0] = title; w[0] = length(title)
+    row[1] = stone "Su</span> Mo Tu We Th Fr " stone "Sa</span>"; w[1] = 20
+    n = 2; line = ""; lw = 0
+    for (i = 0; i < start; i++) { line = line "   "; lw += 3 }
+    for (d = 1; d <= days; d++) {
+      col = (start + d - 1) % 7
+      cell = sprintf("%2d", d)
+      if (d == today) cell = koke cell "</b></span>"
+      else if (col == 0 || col == 6) cell = stone cell "</span>"
+      line = line cell; lw += 2
+      if (col == 6) { row[n] = line; w[n++] = lw; line = ""; lw = 0 }
+      else { line = line " "; lw++ }
+    }
+    if (lw) { row[n] = line; w[n++] = lw }
+    rows = (n > NR ? n : NR)
+    for (i = 0; i < rows; i++) {
+      out = row[i]
+      if (side[i] != "") out = out sprintf("%" (22 - w[i]) "s", "") side[i]
+      print out
+    }
+  }')
+
+# The month's name is the grid's first row; the summary only names the card.
+notify-send -a calendar -h string:x-dunst-stack-tag:calendar calendar "$body"

@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Network segment for waybar (custom/net, a continuous script): the Wi-Fi
+card's down and up rates every 2 s, in waybar's own compact form ("10kB")
+in 5 fixed columns, then "wifi <name>" (cut to 12 characters with "…"; GTK's
+own ellipsizing shrinks the label to a lone "…") or "wifi offline" in red.
+The network name comes from iw: waybar's network module gets an empty one
+from this card's driver. Tooltip:
+
+  wifi     name · 2.4 GHz · -51 dBm (good) · 144 Mb/s
+  address  192.168.1.23 → gateway 192.168.1.1
+  route    direct, or via the exit node (waybar/vpn name)
+  latency  gateway · internet · LATENCY_HOST, over Tailscale (relayed or not)
+  last min a sparkline each way, with its peak
+  session  data moved on this network, since it joined (or since waybar started)
+
+Latency is measured every 30 s in a thread, so a hover never waits; a probe
+that gets no answer shows "–". Standard library only."""
+import glob, json, os, re, signal, threading, time
+from collections import deque
+
+from card import compact, dim, esc, label, red, run, spark
+
+LATENCY_HOST = 'dev-horus-03'  # the server you work on, pinged over Tailscale
+STEP, WINDOW = 2, 30  # seconds per sample, samples in the sparkline (1 min)
+
+
+def iface():
+    return next(iter(sorted(glob.glob('/sys/class/net/wlp*'))), '').rsplit('/', 1)[-1]
+
+
+def counters(dev):
+    try:
+        return tuple(int(open(f'/sys/class/net/{dev}/statistics/{k}_bytes').read()) for k in ('rx', 'tx'))
+    except (OSError, ValueError):
+        return None
+
+
+latency = {}  # name -> text, written by the probe thread
+
+
+def ping(addr):
+    m = re.search(r'time=([\d.]+) ms', run('ping', '-n', '-c1', '-W1', addr))
+    return f'{float(m.group(1)):.0f} ms' if m else '–'
+
+
+def probe():
+    while True:
+        gw = re.search(r'default via (\S+)', run('ip', 'route', 'show', 'default'))
+        latency['gateway'] = ping(gw.group(1)) if gw else '–'
+        latency['internet'] = ping('1.1.1.1')
+        m = re.search(r'via (\S+) in (\d+)ms', run('tailscale', 'ping', '-c', '1', '--timeout', '3s', LATENCY_HOST, timeout=6))
+        latency[LATENCY_HOST] = (f"{m.group(2)} ms" + (' relayed' if m.group(1).startswith('DERP') else '')) if m else '–'
+        time.sleep(30)
+
+
+def wifi(dev):
+    link = run('iw', 'dev', dev, 'link')
+    if not link.startswith('Connected'):
+        return None
+    get = lambda k: (re.search(rf'{k}: (.+)', link) or [None, ''])[1].strip()
+    # iw writes bytes it won't print (any non-ASCII name) as \xNN: back to text.
+    ssid = re.sub(rb'\\x([0-9a-fA-F]{2})', lambda m: bytes.fromhex(m[1].decode()),
+                  get('SSID').encode()).decode(errors='replace')
+    sig = int((re.match(r'-?\d+', get('signal')) or ['0'])[0])
+    quality = 'good' if sig >= -60 else 'fair' if sig >= -70 else 'weak'
+    band = f"{float(get('freq') or 0) / 1000:.1f} GHz".replace('.0 GHz', ' GHz')
+    rate = (re.match(r'[\d.]+', get('rx bitrate')) or ['?'])[0]
+    q = quality if quality != 'weak' else red('weak')
+    return ssid, f"{esc(ssid)} · {band} · {sig} dBm ({q}) · {float(rate):.0f} Mb/s" if rate != '?' else esc(ssid)
+
+
+def place(dev):
+    """Address, gateway and exit node: (addr, gateway, exit node or '')."""
+    addr = re.search(r'inet (\S+)/', run('ip', '-4', '-o', 'addr', 'show', dev))
+    gw = re.search(r'default via (\S+)', run('ip', 'route', 'show', 'default', 'dev', dev))
+    return (addr.group(1) if addr else '–', gw.group(1) if gw else '–',
+            run(os.path.expanduser('~/.config/waybar/vpn'), 'name').strip())
+
+
+def tooltip(w, where, down, up, session):
+    if not w:
+        return 'offline'
+    addr, gw, exit_node = where
+    d, dtop = spark(down)
+    u, utop = spark(up)
+    lat = ' · '.join(f"{k} {latency[k]}" for k in ('gateway', 'internet', LATENCY_HOST) if k in latency) or 'measuring…'
+    since, rx, tx = session
+    return '\n'.join([
+        label('wifi', w[1]),
+        label('address', f"{addr} → gateway {gw}"),
+        label('route', f'via {esc(exit_node)}' if exit_node else 'direct'),
+        label('latency', esc(lat)),
+        label('last min', f"↓ {d}  peak {compact(dtop)}/s"),
+        label('', f"↑ {u}  peak {compact(utop)}/s"),
+        label('session', f"↓ {compact(rx)}  ↑ {compact(tx)}  since {since}"),
+    ])
+
+
+def main():
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # waybar went away: end quietly
+    threading.Thread(target=probe, daemon=True).start()
+    down, up = deque([0] * WINDOW, WINDOW), deque([0] * WINDOW, WINDOW)
+    prev, ssid, base, w, where, tick = None, None, None, None, None, 0
+    while True:
+        dev = iface()
+        now = counters(dev) if dev else None
+        at = time.monotonic()
+        if tick % 5 == 0:                      # the slower facts every 10 s
+            w = wifi(dev) if dev else None
+            where = place(dev) if w else None
+        tick += 1
+        if now and prev:
+            secs = at - prev_at                # STEP, or more when a read was slow
+            down.append(max(0, now[0] - prev[0]) / secs)
+            up.append(max(0, now[1] - prev[1]) / secs)
+        if w and w[0] != ssid:                 # joined a network: start its session
+            ssid, base = w[0], (now, time.strftime('%H:%M'))
+        prev, prev_at = now, at
+        session = (base[1], now[0] - base[0][0], now[1] - base[0][1]) if w and now and base else ('', 0, 0)
+        # 5 columns fit every value ("999kB", "1.3MB"), so the width never changes.
+        name = (w[0][:11].rstrip() + '…' if len(w[0]) > 12 else w[0]) if w else ''
+        text = (f"{dim('↓')} {compact(down[-1]) if w else '0B':>5} {dim('↑')} {compact(up[-1]) if w else '0B':>5} "
+                + (f"{dim('wifi')} {esc(name)}" if w else f"{dim('wifi')} {red('offline')}"))
+        print(json.dumps({'text': text, 'tooltip': tooltip(w, where, down, up, session)}), flush=True)
+        time.sleep(STEP)
+
+
+if __name__ == '__main__':
+    main()

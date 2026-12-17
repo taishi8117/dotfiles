@@ -1,0 +1,14 @@
+# Orion only, imported by alacritty.toml (other machines skip the missing file).
+# Ctrl+Shift+V does both (Alacritty runs every binding that matches): its own
+# Paste, which handles text exactly as always, and sway/paste, which turns an
+# image or copied files into paths (uploaded first when the terminal is on
+# another host) and does nothing when the clipboard holds text.
+[[keyboard.bindings]]
+key = "V"
+mods = "Control|Shift"
+action = "Paste"
+
+[[keyboard.bindings]]
+key = "V"
+mods = "Control|Shift"
+command = { program = "sh", args = ["-c", "exec \"$HOME/.config/sway/paste\""] }

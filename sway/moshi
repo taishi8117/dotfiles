@@ -1,0 +1,12 @@
+#!/bin/sh
+# Moshi web client (launcher entry "Moshi"): start it in the background if it
+# isn't running, then open it in the main Chrome profile. It listens on localhost only.
+url=http://127.0.0.1:24544
+up() { curl -s -o /dev/null --max-time 1 "$url"; }
+if ! up; then
+  command -v moshi >/dev/null || PATH=$HOME/.local/bin:$PATH
+  setsid -f moshi --no-open >/dev/null 2>&1
+  i=0; until up || [ $i -ge 40 ]; do sleep 0.25; i=$((i + 1)); done
+  up || { notify-send -c orion -a moshi "Moshi didn't start" "Run moshi in a terminal to see why."; exit 1; }
+fi
+exec "$HOME/.config/sway/chrome-as" "$url"

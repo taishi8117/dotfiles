@@ -1,0 +1,5 @@
+# Let the Bluetooth keyboard and mouse wake Orion from sleep: the Intel
+# Bluetooth chip (PCI 00:14.7) may not wake the system by default. With the lid
+# closed and no monitor, logind puts it straight back to sleep; with the
+# monitor attached it stays awake. Install: sudo sh system/install-rules.sh
+ACTION=="add", SUBSYSTEM=="pci", KERNEL=="0000:00:14.7", ATTR{power/wakeup}="enabled"

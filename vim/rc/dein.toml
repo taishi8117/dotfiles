@@ -52,7 +52,8 @@ repo = 'kyazdani42/nvim-web-devicons'
 repo = 'tpope/vim-repeat'
 
 [[plugins]]
-repo = 'ggandor/leap.nvim'
+# Moved from GitHub (now a README-only stub) to Codeberg.
+repo = 'https://codeberg.org/andyg/leap.nvim'
 hook_add = 'lua require("leap").add_default_mappings()'
 
 
@@ -98,6 +99,8 @@ repo = 'tpope/vim-surround'
 # scrolling
 [[plugins]]
 repo = 'petertriho/nvim-scrollbar'
+# scrollbar.rc.lua uses v1 option names; v2 renamed them.
+rev = 'v1'
 hook_add = 'source ~/.vim/rc/plugins/scrollbar.rc.lua'
 
 [[plugins]]
@@ -253,7 +256,7 @@ repo = 'tamton-aquib/duck.nvim'
 [[plugins]]
 repo = 'nvim-treesitter/nvim-treesitter'
 hook_post_update = 'TSUpdate'
-hook_source = 'source ~/.vim/rc/plugins/treesitter.rc.lua'
+hook_add = 'source ~/.vim/rc/plugins/treesitter.rc.lua'
 
 [[plugins]]
 repo = 'nvim-treesitter/nvim-treesitter-context'

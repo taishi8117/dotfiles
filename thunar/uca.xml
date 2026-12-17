@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Thunar right-click actions (seeded once by sway_install: Thunar rewrites
+     this file when actions are edited in its settings).
+     Copy path: Alacritty 0.17 takes no file drops on Wayland, so this puts the
+     selected paths, shell-quoted, on the clipboard for Ctrl+Shift+V. -->
+<actions>
+<action>
+	<icon>edit-copy</icon>
+	<name>Copy path</name>
+	<submenu></submenu>
+	<unique-id>orion-copy-path</unique-id>
+	<command>python3 -c 'import shlex, sys; print(" ".join(map(shlex.quote, sys.argv[1:])), end=" ")' %F | wl-copy</command>
+	<description>Copy the selected paths for pasting into a terminal</description>
+	<range></range>
+	<patterns>*</patterns>
+	<directories/>
+	<audio-files/>
+	<image-files/>
+	<other-files/>
+	<text-files/>
+	<video-files/>
+</action>
+<action>
+	<icon>utilities-terminal</icon>
+	<name>Open terminal here</name>
+	<submenu></submenu>
+	<unique-id>orion-terminal-here</unique-id>
+	<command>alacritty --working-directory %f</command>
+	<description>Open Alacritty in this folder</description>
+	<range></range>
+	<patterns>*</patterns>
+	<directories/>
+</action>
+</actions>

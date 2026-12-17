@@ -1,0 +1,97 @@
+// Orion bar: workspaces left; network, system, notifications, world clock and
+// local time right. Words instead of icons; labels in stone, values in cream.
+{
+  "position": "bottom",
+  "height": 28,
+  "spacing": 0,
+  "modules-left": ["sway/workspaces", "sway/mode"],
+  "modules-right": ["custom/privacy", "custom/nowplaying", "custom/weather", "group/net", "group/sys", "custom/dnd", "custom/awake", "group/world", "custom/clock"],
+
+  "sway/workspaces": { "format": "{name}" },
+  "sway/mode": { "format": "{}" },
+
+  // Shown only while an app records the mic, the camera or the screen.
+  "custom/privacy": { "exec": "~/.config/waybar/privacy", "return-type": "json", "interval": 3 },
+
+  // Every 15 minutes; a failed fetch keeps the last weather and retries in 30 s.
+  "custom/weather": { "exec": "~/.config/waybar/weather", "return-type": "json" },
+
+  // Now playing (Chrome, mpv, …): a fixed-width ticker (waybar/nowplaying),
+  // shown only while something plays or is paused. Click: play/pause; right
+  // click: next; middle click: previous.
+  "custom/nowplaying": {
+    "exec": "~/.config/waybar/nowplaying",
+    "return-type": "json",
+    "align": 0,
+    "on-click": "playerctl play-pause",
+    "on-click-right": "playerctl next",
+    "on-click-middle": "playerctl previous"
+  },
+
+  "group/net": { "orientation": "horizontal", "modules": ["custom/net", "custom/vpn"] },
+  // Rates of the Wi-Fi card in fixed widths, so changing numbers don't shift
+  // the bar, then the network's name; hover for Wi-Fi, route, latency and the
+  // last minute (waybar/net, which runs on and prints every 2 s). The Wi-Fi
+  // list is Super+W.
+  "custom/net": { "exec": "~/.config/waybar/net", "return-type": "json" },
+  // Shown only while traffic goes through a Tailscale exit node.
+  "custom/vpn": {
+    "exec": "~/.config/waybar/vpn",
+    "interval": 10,
+    "signal": 10,
+    "on-click": "~/.config/sway/settings exitnode",
+    "tooltip": false
+  },
+
+  // cpu, mem and battery in one segment (waybar/sys, which runs on and
+  // prints every 3 s); hover for the system card. Click: power profile and
+  // charge limit (sway/settings power).
+  "group/sys": { "orientation": "horizontal", "modules": ["custom/sys"] },
+  "custom/sys": { "exec": "~/.config/waybar/sys", "return-type": "json", "on-click": "~/.config/sway/settings power" },
+
+  // Shown only while notifications are paused: the number waiting, in koke.
+  "custom/dnd": {
+    "exec": "~/.config/waybar/dnd",
+    "interval": 3,
+    "signal": 8,
+    "on-click": "~/.config/waybar/dnd toggle",
+    "tooltip": false
+  },
+
+  // Shown only while automatic lock is off (Super+A); click it to turn it off.
+  "custom/awake": {
+    "exec": "~/.config/waybar/awake",
+    "interval": 10,
+    "signal": 9,
+    "on-click": "~/.config/waybar/awake toggle",
+    "tooltip": false
+  },
+
+  // World clocks (waybar/world): each city's hour. Hover: every city's time,
+  // light and part of the day. Scroll: travel an hour earlier (up) or later
+  // (down), as the calendar's months; click or 30 s idle: back to now. This
+  // and the clock (calendar months) step once per scroll of 5 (a long swipe
+  // still steps more than once).
+  "group/world": { "orientation": "horizontal", "modules": ["custom/world"] },
+  "custom/world": {
+    "exec": "~/.config/waybar/world",
+    "return-type": "json",
+    "on-scroll-up": "~/.config/waybar/world shift -1",
+    "on-scroll-down": "~/.config/waybar/world shift 1",
+    "on-click": "~/.config/waybar/world now",
+    "smooth-scrolling-threshold": 5
+  },
+
+  // Waybar's clock has no Unix-time field, so a small script prints both.
+  // Click: this month's calendar; scroll: the month before or after
+  // (waybar/calendar). Right click: show the last notification again.
+  "custom/clock": {
+    "exec": "~/.config/waybar/clock",
+    "on-click": "~/.config/waybar/calendar",
+    "on-scroll-up": "~/.config/waybar/calendar prev",
+    "on-scroll-down": "~/.config/waybar/calendar next",
+    "on-click-right": "dunstctl history-pop",
+    "smooth-scrolling-threshold": 5,
+    "tooltip": false
+  }
+}

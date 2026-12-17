@@ -1,0 +1,11 @@
+#!/bin/sh
+# "Awake": no automatic lock or screen-off (sway/config.d/90-swayidle.conf
+# checks this file). Lives in the runtime dir, so it ends at logout/restart.
+# No argument: print "awake" while on, nothing otherwise. "toggle": switch.
+f=$XDG_RUNTIME_DIR/awake
+if [ "$1" = toggle ]; then
+  if [ -e "$f" ]; then rm -f "$f"; else : > "$f"; fi
+  pkill --signal SIGRTMIN+9 -x waybar
+elif [ -e "$f" ]; then
+  echo awake
+fi

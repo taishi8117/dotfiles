@@ -1,0 +1,31 @@
+/* Senri night on Adwaita-dark (GTK 3: Thunar, Blueman, pavucontrol, the
+   polkit dialog). Adwaita's colours are compiled in, so the main surfaces are
+   set directly; palette as in sway/config.d/40-look.conf. */
+window, .background, dialog, messagedialog, popover, menu, .menu, .context-menu {
+  background-color: #1C1A17; color: #CFC9BA;
+}
+menubar, toolbar, headerbar, .titlebar, statusbar, actionbar, .sidebar, placessidebar,
+placessidebar list, placessidebar row, .sidebar row, notebook header, notebook tabs {
+  background: #1C1A17; border-color: #2E2A25; box-shadow: none; color: #CFC9BA;
+}
+.view, iconview, treeview.view, textview text, list, scrolledwindow viewport, notebook stack {
+  background-color: #0E0D0B; color: #CFC9BA;
+}
+.view:selected, iconview:selected, treeview.view:selected, list row:selected,
+placessidebar row:selected, menu menuitem:hover, menuitem:hover, .menu menuitem:hover {
+  background-color: #2E2A25; color: #EFECE1;
+}
+.view:selected:focus, iconview:selected:focus, treeview.view:selected:focus, list row:selected:focus {
+  background-color: #4A5440; color: #EFECE1;
+}
+entry, spinbutton, combobox button, button {
+  background-image: none; background-color: #1C1A17; border-color: #2E2A25; color: #CFC9BA; box-shadow: none;
+}
+button:hover, combobox button:hover { background-color: #23211F; }
+button.suggested-action, button:checked { background-color: #4A5440; color: #EFECE1; border-color: #5F6E52; }
+entry:focus { border-color: #8FA07A; box-shadow: none; }
+separator, paned > separator { background: #2E2A25; }
+scale highlight, progressbar progress, levelbar block.filled { background-color: #8FA07A; border-color: #8FA07A; }
+switch:checked { background-color: #4A5440; }
+label:disabled, .dim-label { color: #9A9284; }
+tooltip, tooltip.background { background-color: #23211F; color: #CFC9BA; border: 1px solid #4E4942; }

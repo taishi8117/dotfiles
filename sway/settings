@@ -1,0 +1,453 @@
+#!/bin/sh
+# Settings in the launcher's style.
+#   settings            the menu (Super+comma)
+#   settings wifi       Wi-Fi list (Super+W)
+#   settings bluetooth  paired devices (Super+Shift+B)
+#   settings power      power profiles and battery limit (or click cpu/mem/battery)
+#   settings notifications  recent notifications (Super+Shift+N)
+#   settings exitnode   Tailscale exit node (Super+V)
+#   settings tmux       tmux sessions: attach, or start a new one (Super+T)
+#   settings chrome     Chrome profiles: open a window in one, or incognito (Super+O)
+#   settings sound      sound output and input (Super+Shift+A)
+#   settings claude     Claude Code agents, waiting ones first (Super+I)
+#   settings claude-go HOST TAB   go to that agent (its notification's click)
+#   settings bookmarks  the main Chrome profile's bookmarks (Super+B)
+# Rare jobs open the full tools: network (nm-connection-editor), pairing
+# (blueman), volumes per app (pavucontrol, from sound), display (wdisplays).
+set -u
+STONE='<span color="#9A9284">'
+KOKE='<span color="#8FA07A">'
+AKANE='<span color="#D27C70">'
+TAB=$(printf '\t')
+
+# One menu; prints the picked row's index. Rows are pango markup.
+pick() { rofi -dmenu -i -no-custom -markup-rows -format i -p "$1" ${2:+-selected-row "$2"}; }
+say() { notify-send -c orion -a "$1" -h "string:x-canonical-private-synchronous:$1" "$2" "${3:-}"; }
+
+# choose PROMPT SELECTED COMMAND...: COMMAND prints rows "action<TAB>value<TAB>
+# label". The labels stream into rofi as they are made, so the window opens at
+# once and fills in (rofi reads its input in the background); a copy of the
+# rows tells which one was picked. Sets $act and $val; Escape ends the script.
+choose() {
+  p=$1 s=$2; shift 2
+  rows=$(mktemp)
+  i=$("$@" | tee "$rows" | awk -F "$TAB" '{ print $3; fflush() }' | pick "$p" "$s") \
+    || { rm -f "$rows"; exit 0; }
+  row=$(sed -n "$((i + 1))p" "$rows"); rm -f "$rows"
+  act=$(printf '%s' "$row" | cut -f1)
+  val=$(printf '%s' "$row" | cut -f2)
+}
+
+# label NAME STATUS: the name cut to 24 characters, padded, markup-escaped,
+# then the status (already markup).
+label() {
+  awk -v n="$1" -v s="$2" 'BEGIN {
+    if (length(n) > 24) n = substr(n, 1, 23) "…"
+    n = sprintf("%-26s", n)
+    gsub(/&/, "\\&amp;", n); gsub(/</, "\\&lt;", n); gsub(/>/, "\\&gt;", n)
+    print n s }'
+}
+
+wifi_rows() {
+  if [ "$(nmcli radio wifi)" != enabled ]; then
+    printf 'on\t\t%sturn wifi on</span>\n' "$STONE"; return
+  fi
+  saved=$(nmcli -t -f NAME,TYPE connection show | sed -n 's/:802-11-wireless$//p')
+  # Connected first, then strongest; one row per name. The SSID comes last
+  # because nmcli escapes colons inside it.
+  nmcli -t -f IN-USE,SIGNAL,SECURITY,SSID device wifi list --rescan "$1" |
+    sort -t: -k1,1r -k2,2nr |
+    { seen=''
+      while IFS= read -r line; do
+        use=${line%%:*}; rest=${line#*:}; sig=${rest%%:*}; rest=${rest#*:}
+        sec=${rest%%:*}; ssid=$(printf '%s' "${rest#*:}" | sed 's/\\:/:/g; s/\\\\/\\/g')
+        [ -n "$ssid" ] || continue
+        case "$seen" in *"$TAB$ssid$TAB"*) continue ;; esac
+        seen="$seen$TAB$ssid$TAB"
+        if [ "$sig" -ge 75 ]; then bars='▂▄▆█'; elif [ "$sig" -ge 50 ]; then bars='▂▄▆ '
+        elif [ "$sig" -ge 25 ]; then bars='▂▄  '; else bars='▂   '; fi
+        if [ "$use" = '*' ]; then act=down; st="${KOKE}connected</span>"
+        elif printf '%s\n' "$saved" | grep -qxF -- "$ssid"; then act=up; st="${STONE}$bars  saved</span>"
+        elif [ -n "$sec" ] && [ "$sec" != -- ]; then act=new; st="${STONE}$bars  locked</span>"
+        else act=open; st="${STONE}$bars  open</span>"; fi
+        printf '%s\t%s\t%s\n' "$act" "$ssid" "$(label "$ssid" "$st")"
+      done; }
+  printf 'rescan\t\t%srescan</span>\n' "$STONE"
+  printf 'off\t\t%sturn wifi off</span>\n' "$STONE"
+}
+
+wifi() {
+  # The list NetworkManager already has shows at once; a fresh scan runs
+  # behind it for next time. "rescan" waits for one, with a notification.
+  if [ "${1:-no}" = no ]; then nmcli device wifi rescan >/dev/null 2>&1 & fi
+  choose wifi '' wifi_rows "${1:-no}"
+  case $act in
+    rescan) say wifi "scanning…"; wifi yes ;;
+    on)  nmcli radio wifi on ;;
+    off) nmcli radio wifi off ;;
+    down)
+      choose "$val" '' printf 'disconnect\t\tdisconnect\n'
+      dev=$(nmcli -t -f DEVICE,TYPE device | sed -n 's/:wifi$//p' | head -n 1)
+      nmcli device disconnect "$dev" >/dev/null && say wifi "disconnected" ;;
+    up|open|new)
+      ssid=$val
+      if [ "$act" = new ]; then
+        # The password goes to nmcli on stdin, never as an argument, so it
+        # doesn't appear in the process list.
+        pw=$(rofi -dmenu -password -p "password for $ssid" </dev/null) || exit 0
+      fi
+      say wifi "connecting to $ssid…"
+      case $act in
+        up)   out=$(nmcli connection up id "$ssid" 2>&1) ;;
+        open) out=$(nmcli device wifi connect "$ssid" 2>&1) ;;
+        new)  out=$(printf '%s\n' "$pw" | nmcli --ask device wifi connect "$ssid" 2>&1) ;;
+      esac && say wifi "connected to $ssid" || say wifi "could not connect to $ssid" "$out" ;;
+  esac
+}
+
+bluetooth_rows() {
+  if ! bluetoothctl show | grep -q 'Powered: yes'; then
+    printf 'on\t\t%sturn bluetooth on</span>\n' "$STONE"; return
+  fi
+  # Connected devices first.
+  bluetoothctl devices Paired | while read -r _ mac name; do
+    if bluetoothctl info "$mac" | grep -q 'Connected: yes'
+    then printf 'a-down\t%s\t%s\n' "$mac" "$(label "$name" "${KOKE}connected</span>")"
+    else printf 'b-up\t%s\t%s\n' "$mac" "$(label "$name" "${STONE}paired</span>")"; fi
+  done | sort -t "$TAB" -k1,1 | sed 's/^[ab]-//'
+  printf 'pair\t\t%spair new device…</span>\n' "$STONE"
+  printf 'off\t\t%sturn bluetooth off</span>\n' "$STONE"
+}
+
+bluetooth() {
+  choose bluetooth '' bluetooth_rows
+  case $act in
+    on)   bluetoothctl power on >/dev/null ;;
+    off)  bluetoothctl power off >/dev/null ;;
+    pair) exec blueman-manager ;;
+    *)
+      name=$(bluetoothctl info "$val" | sed -n 's/^[[:space:]]*Name: //p')
+      if [ "$act" = down ]; then
+        bluetoothctl disconnect "$val" >/dev/null && say bluetooth "$name disconnected"
+      else
+        say bluetooth "connecting to $name…"
+        if bluetoothctl --timeout 15 connect "$val" | grep -q 'Connection successful'
+        then say bluetooth "$name connected"; else say bluetooth "could not connect to $name"; fi
+      fi ;;
+  esac
+}
+
+# Newest first: app, title, age. dunst's timestamps are monotonic microseconds.
+# Notifications held by do-not-disturb aren't in the history and dunst can't
+# list them, so they get one row that moves them there (see notifications).
+notifications_rows() {
+  held=$(dunstctl count waiting)
+  [ "$held" -gt 0 ] && printf 'show\t\t%s%s held by do not disturb — read</span>\n' "$KOKE" "$held"
+  now=$(python3 -c 'import time; print(int(time.monotonic() * 1e6))')
+  dunstctl history | jq -r --argjson now "$now" --arg stone "$STONE" '
+    def cut(n): if length > n then .[0:n-1] + "…" else . end;
+    def pad(n): . + ([range(n - length)] | map(" ") | join(""));
+    def ago: if . < 60 then "now" elif . < 3600 then "\(./60|floor)m"
+      elif . < 86400 then "\(./3600|floor)h" else "\(./86400|floor)d" end;
+    .data[0] | map(with_entries(.value |= .data)) | sort_by(-.timestamp)[] |
+    # A Claude note names its agent in its stack tag (claude-inbox notify),
+    # so it goes to the agent; others reopen, then run their action.
+    (if (.stack_tag // "") | startswith("claude ") then "claude\t\(.stack_tag[7:])"
+     else "open\t\(.id)" end) + "\t" + $stone + (.appname | cut(12) | pad(13) | @html) + "</span>"
+      + (.summary | gsub("[\t\n]"; " ") | cut(34) | pad(36) | @html)
+      + $stone + ((($now - .timestamp) / 1e6) | ago) + "</span>"'
+  printf 'clear\t\t%sclear history</span>\n' "$STONE"
+}
+
+# Picking one brings it back and opens it in its app, as clicking it would;
+# whatever is on screen goes to the history first so the pick is on top.
+notifications() {
+  choose notifications '' notifications_rows
+  dunstctl close-all
+  case $act in
+    clear) dunstctl history-clear ;;
+    show)
+      # Release them and close each as it appears, which files it in the
+      # history; do-not-disturb stays on. They may flash for a moment.
+      dunstctl set-paused false
+      while [ "$(dunstctl count waiting)" -gt 0 ] || [ "$(dunstctl count displayed)" -gt 0 ]; do
+        dunstctl close-all; sleep 0.05
+      done
+      dunstctl set-paused true
+      pkill --signal SIGRTMIN+8 -x waybar
+      notifications ;;
+    open)  dunstctl history-pop "$val" && sleep 0.2 && dunstctl action 0 ;;
+    claude) claude_go "${val%% *}" "${val#* }" ;;
+  esac
+}
+
+# Power profile, plus the battery charge limit (system/90-battery-charge-limit
+# .rules: 75-80 %): "charge to 100% once" lifts it until the next restart.
+power() {
+  PP=org.freedesktop.UPower.PowerProfiles
+  B=/sys/class/power_supply/BAT0
+  cur=$(busctl get-property $PP /org/freedesktop/UPower/PowerProfiles $PP ActiveProfile | cut -d'"' -f2)
+  rows=''
+  for p in power-saver balanced performance; do rows="$rows$(printf 'profile\t%s\t%s' "$p" "$p")
+"; done
+  row=$(printf '%s' "$rows" | grep -n "$TAB$cur$TAB" | cut -d: -f1)
+  if [ -w "$B/charge_control_end_threshold" ]; then
+    if [ "$(cat "$B/charge_control_end_threshold")" -ge 100 ]
+    then rows="$rows$(printf 'limit\t\t%sback to 80%% limit</span>' "$STONE")"
+    else rows="$rows$(printf 'full\t\t%scharge to 100%% once</span>' "$STONE")"; fi
+  fi
+  rows=$(printf '%s' "$rows")   # drop a trailing newline (no battery row)
+  choose power "$((row - 1))" printf '%s\n' "$rows"
+  case $act in
+    profile) busctl set-property $PP /org/freedesktop/UPower/PowerProfiles $PP ActiveProfile s "$val" ;;
+    # The start threshold must stay below the end one, hence the order.
+    full)  echo 100 > "$B/charge_control_end_threshold" && echo 99 > "$B/charge_control_start_threshold" \
+             && say battery "charging to 100%" "until the next restart" ;;
+    limit) echo 75 > "$B/charge_control_start_threshold" && echo 80 > "$B/charge_control_end_threshold" \
+             && say battery "charge limit 80%" ;;
+  esac
+}
+
+# Exit nodes: this tailnet's own machines first (the one in use on top), then
+# "none", then Mullvad (nodes that carry a Location): the countries used last,
+# and "all countries", which opens every country, then its cities. A country or
+# city picks its best node: online, then Tailscale's priority.
+EXIT_RECENT=${XDG_STATE_HOME:-$HOME/.local/state}/orion/exit-countries
+EXIT_JQ='
+  def mv: [.Peer[] | select(.ExitNodeOption and .Location)];
+  def best: sort_by([(.Online | not), -(.Location.Priority // 0), .DNSName])[0].DNSName | rtrimstr(".");
+  def row($act; $val; $name; $st): "\($act)\t\($val)\t\($name)\t\($st)";'
+exit_label() { while IFS="$TAB" read -r act val name st; do printf '%s\t%s\t%s\n' "$act" "$val" "$(label "$name" "$st")"; done; }
+
+exitnode_rows() {
+  recent='[]'; [ -r "$EXIT_RECENT" ] && recent=$(jq -Rn '[inputs | select(length > 0)]' "$EXIT_RECENT")
+  tailscale status --json | jq -r --arg k "$KOKE" --arg s "$STONE" --argjson recent "$recent" "$EXIT_JQ"'
+    (.Peer[] | select(.ExitNode and .Location)
+      | row("use"; .DNSName | rtrimstr("."); "\(.Location.City), \(.Location.Country)"; "\($k)in use</span>")),
+    ([.Peer[] | select(.ExitNodeOption and (.Location | not))] | sort_by((.ExitNode | not), .DNSName)[]
+      | row("use"; .DNSName | split(".")[0]; .DNSName | split(".")[0];
+            if .ExitNode then "\($k)in use</span>" elif .Online then "\($s)online</span>" else "\($s)offline</span>" end)),
+    row("none"; "-"; "no exit node"; "\($s)direct</span>"),
+    (mv as $m | $recent[] as $cc | $m | map(select(.Location.CountryCode == $cc)) | select(length > 0)
+      | row("country"; $cc; .[0].Location.Country; "\($s)mullvad</span>")),
+    (if (mv | length) > 0 then row("countries"; "-"; "all countries…"; "\($s)mullvad</span>") else empty end)' | exit_label
+}
+
+exitnode_country_rows() {
+  tailscale status --json | jq -r --arg s "$STONE" "$EXIT_JQ"'
+    mv | group_by(.Location.CountryCode) | sort_by(.[0].Location.Country)[]
+    | row("country"; .[0].Location.CountryCode; .[0].Location.Country;
+          "\($s)\([.[].Location.City] | unique | length | if . == 1 then "1 city" else "\(.) cities" end)</span>")' | exit_label
+}
+
+exitnode_city_rows() {
+  tailscale status --json | jq -r --arg s "$STONE" --arg cc "$1" "$EXIT_JQ"'
+    mv | map(select(.Location.CountryCode == $cc))
+    | row("use"; best; "any city"; "\($s)best</span>"),
+      (group_by(.Location.City) | sort_by(.[0].Location.City)[]
+       | row("use"; best; .[0].Location.City; "\($s)\(length) servers</span>"))' | exit_label
+}
+
+exitnode() {
+  choose "exit node" '' exitnode_rows
+  [ "$act" = countries ] && choose "country" '' exitnode_country_rows
+  [ "$act" = country ] && { cc=$val; choose "city" '' exitnode_city_rows "$cc"; }
+  [ "$val" = - ] && val=''
+  if ! tailscale set --exit-node="$val" 2>/dev/null; then
+    say tailscale "could not change the exit node" "tailscale set --exit-node=$val failed"
+  elif [ -z "$val" ]; then
+    say tailscale "no exit node" "traffic goes out directly"
+  else
+    where=$(tailscale status --json | jq -r --arg d "$val." '.Peer[] | select(.DNSName == $d or (.DNSName | split(".")[0]) == $d[:-1])
+      | if .Location then "\(.Location.City), \(.Location.Country)" else .DNSName | split(".")[0] end' | head -1)
+    say tailscale "${where:-$val}" "traffic now goes through ${where:-$val}"
+    if [ -n "${cc:-}" ]; then   # remember the country, most recent first, four at most
+      mkdir -p "${EXIT_RECENT%/*}"
+      { echo "$cc"; grep -vx "$cc" "$EXIT_RECENT" 2>/dev/null; } | head -4 > "$EXIT_RECENT.new" && mv "$EXIT_RECENT.new" "$EXIT_RECENT"
+    fi
+  fi
+  pkill --signal SIGRTMIN+10 -x waybar
+}
+
+# Outputs, then inputs, that are connected now (an HDMI port with nothing on
+# it, or headphones not plugged in, are left out); the one in use is marked.
+sound_rows() {
+  for kind in sink source; do
+    pactl -f json list "${kind}s" | jq -r --arg kind "$kind" --arg def "$(pactl "get-default-$kind")" '
+      .[] | select(.properties["device.class"] != "monitor") | . as $d
+      | select(([.ports[]? | select(.name == $d.active_port) | .availability][0] // "") != "not available")
+      | [$kind, .name, (.properties["node.nick"] // .description), (.name == $def | tostring)] | @tsv'
+  done | while IFS="$TAB" read -r kind name nick cur; do
+    what=input; [ "$kind" = sink ] && what=output
+    if [ "$cur" = true ]; then st="$KOKE$what, in use</span>"; else st="$STONE$what</span>"; fi
+    printf '%s\t%s\t%s\n' "$kind" "$name" "$(label "$nick" "$st")"
+  done
+  printf 'mixer\t\t%svolumes per app…</span>\n' "$STONE"
+}
+
+# The picked device becomes the default (the volume keys follow it) and what
+# is playing or recording now moves to it.
+sound() {
+  choose sound '' sound_rows
+  [ "$act" = mixer ] && exec pavucontrol
+  pactl "set-default-$act" "$val"
+  if [ "$act" = sink ]; then streams=sink-inputs; move=move-sink-input; what=output
+  else streams=source-outputs; move=move-source-output; what=input; fi
+  pactl list short "$streams" | cut -f1 | while read -r id; do
+    pactl "$move" "$id" "$val" 2>/dev/null || true
+  done
+  nick=$(pactl -f json list "${act}s" | jq -r --arg n "$val" '.[] | select(.name == $n) | .properties["node.nick"] // .description')
+  say sound "$what: $nick"
+}
+
+# Claude Code agents from claude-inbox (which decides each one's state),
+# waiting ones first; Enter opens a terminal on that agent's tmux window, over
+# mosh for another host.
+claude_rows() {
+  ~/.config/sway/claude-inbox list | while IFS="$TAB" read -r host tab state title; do
+    case $state in
+      blocked) st="${AKANE}needs you</span>" ;;
+      unseen)  st="done" ;;
+      unreachable|unreadable) st="$STONE$state</span>"; title=$host ;;
+      *)       st="$STONE$state</span>" ;;
+    esac
+    case $state in unreachable|unreadable) ;; *) st="$st$STONE  $host</span>" ;; esac
+    printf '%s\t%s %s\t%s\n' "$state" "$host" "$tab" "$(label "${title:-$tab}" "$st")"
+  done
+}
+
+# Where an agent's tmux session already shows on Orion, given the title tmux
+# gives it: "con ID" for a terminal showing it, or "pane TARGET ATTACHED" for a
+# pane of Orion's own tmux running mosh or ssh into it (tmux keeps the inner
+# title as the pane's title; mosh puts "[mosh] " in front).
+claude_seen() {
+  id=$(swaymsg -t get_tree | jq -r --arg t "$1" \
+    'first(.. | objects | select(.app_id? == "Alacritty" and .name == $t) | .id) // empty')
+  if [ -n "$id" ]; then echo "con $id"; return; fi
+  [ "$2" = local ] && return
+  tmux list-panes -a -F "#{pane_current_command}$TAB#{pane_title}$TAB#{session_name}:#{window_index}.#{pane_index}$TAB#{session_attached}" 2>/dev/null |
+    awk -F "$TAB" -v m="$1" -v s="${1#"[mosh] "}" \
+      '($1 == "mosh-client" && $2 == m) || ($1 == "ssh" && $2 == s) { print "pane", $3, $4; exit }'
+}
+
+claude() {
+  choose claude '' claude_rows
+  case $act in unreachable|unreadable) exit 0 ;; esac
+  claude_go "${val%% *}" "${val#* }"
+}
+
+claude_go() {   # claude_go HOST TAB
+  host=$1 tab=$2
+  # Switch the agent's session to its window (tmux keeps one current window
+  # per session), then bring up what already shows that session; a new
+  # terminal only when nothing does.
+  title=$(~/.config/sway/claude-inbox select "$host" "$tab") || exit 0   # not an agent
+  if [ -n "$title" ]; then
+    [ "$host" = local ] || title="[mosh] $title"
+    for _ in 1 2 3 4 5 6 7 8 9 10; do   # a new title takes a moment over mosh
+      # shellcheck disable=SC2046
+      set -- $(claude_seen "$title" "$host")
+      case ${1:-} in
+        con) exec swaymsg -q "[con_id=$2] focus" ;;
+        pane)
+          tmux select-window -t "${2%.*}" \; select-pane -t "$2"
+          [ "$3" = 0 ] && exec alacritty -e tmux attach-session -t "${2%.*}"
+          title=$(tmux display-message -p -t "$2" "$(tmux show -gv set-titles-string)")
+          host=local; continue ;;   # now find the terminal showing that session
+      esac
+      sleep 0.1
+    done
+  fi
+  if [ "$host" = local ]; then exec alacritty -e tmux attach-session -t "$tab"
+  else exec alacritty -e mosh "$host" -- tmux attach-session -t "$tab"; fi
+}
+
+# Bookmarks of the main Chrome profile (sway/chrome-as: its account bookmarks
+# and any local ones), most recently used first, then newest; each with its
+# folder and site. Enter opens it in that profile.
+bookmarks_rows() {
+  dir=$(~/.config/sway/chrome-as --dir) || return 0
+  for f in AccountBookmarks Bookmarks; do
+    f="$HOME/.config/google-chrome/$dir/$f"; [ -r "$f" ] && cat "$f"
+  done | jq -rs --arg stone "$STONE" '
+    def bm($path):
+      if .type == "url" then {name, url, path: $path,
+        used: ((.date_last_used // "0") | tonumber), added: ((.date_added // "0") | tonumber)}
+      elif .type == "folder" then .name as $n | .children[]? | bm($path + [$n])
+      else empty end;
+    [ .[] | .roots[] | bm([]) ] | unique_by(.url) | sort_by(-.used, -.added)[]
+    | (.path[1:] | join(" › ")) as $folder
+    | (.url | sub("^[a-z]+://(www\\.)?"; "") | sub("[/?#].*"; "")) as $site
+    | "open\t\(.url)\t" + ((if .name == "" then .url else .name end) | gsub("[\t\n]"; " ") | @html)
+      + "  " + $stone + ((if $folder == "" then "" else $folder + "  ·  " end) + $site | @html) + "</span>"'
+}
+
+bookmarks() {
+  choose bookmarks '' bookmarks_rows
+  exec ~/.config/sway/chrome-as "$val"
+}
+
+# Local tmux sessions, most recently used first, then "new session…".
+tmux_rows() {
+  tmux ls -F '#{session_activity}	#{session_name}	#{session_windows}	#{session_attached}' 2>/dev/null |
+    sort -rn |
+    while IFS="$TAB" read -r _ name wins att; do
+      st="$STONE$wins window$([ "$wins" = 1 ] || echo s)$([ "$att" = 0 ] || echo ' · attached')</span>"
+      printf 'attach\t%s\t%s\n' "$name" "$(label "$name" "$st")"
+    done
+  printf 'new\t\t%snew session…</span>\n' "$KOKE"
+}
+
+# Opens a terminal on the chosen session; a new one asks for a name (empty:
+# tmux numbers it). "=" makes tmux match the name exactly.
+tmux_sessions() {
+  choose tmux '' tmux_rows
+  case $act in
+    attach) exec alacritty -e tmux attach-session -t "=$val" ;;
+    new)
+      name=$(rofi -dmenu -p 'session name' -l 0 </dev/null) || exit 0
+      if [ -n "$name" ]; then exec alacritty -e tmux new-session -A -s "$name"
+      else exec alacritty -e tmux new-session; fi ;;
+  esac
+}
+
+# Chrome's profiles from its own list, most recently used first: named by the
+# signed-in account's domain (senri.io, …), with the profile's own name after;
+# then a private (incognito) window.
+chrome_rows() {
+  jq -r '.profile.info_cache | to_entries | sort_by(-.value.active_time)[]
+    | [.key, ((.value.user_name // "") | sub("^[^@]*@"; "")), .value.name] | @tsv' \
+    "$HOME/.config/google-chrome/Local State" |
+    while IFS="$TAB" read -r dir domain name; do
+      [ -n "$domain" ] || domain=$name
+      st=''; [ "$name" = "$domain" ] || st="$STONE$(printf '%s' "$name" | sed 's/&/\&amp;/g; s/</\&lt;/g')</span>"
+      printf 'open\t%s\t%s\n' "$dir" "$(label "$domain" "$st")"
+    done
+  printf 'incognito\t\t%s\n' "$(label incognito "${STONE}private window</span>")"
+}
+
+case ${1:-menu} in
+  wifi)      wifi ;;
+  bluetooth) bluetooth ;;
+  power)     power ;;
+  notifications) notifications ;;
+  exitnode)  exitnode ;;
+  tmux)      tmux_sessions ;;
+  chrome)    choose chrome '' chrome_rows
+             [ "$act" = incognito ] && exec google-chrome --incognito
+             exec google-chrome --profile-directory="$val" ;;
+  sound)     sound ;;
+  claude)    claude ;;
+  claude-go) claude_go "$2" "$3" ;;
+  bookmarks) bookmarks ;;
+  *)
+    i=$(printf '%s\n' wifi bluetooth network sound display power | pick settings) || exit 0
+    case $i in
+      0) wifi ;;
+      1) bluetooth ;;
+      2) exec nm-connection-editor ;;
+      3) sound ;;
+      4) exec wdisplays ;;
+      5) power ;;
+    esac ;;
+esac

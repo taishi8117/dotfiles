@@ -1,0 +1,17 @@
+#!/bin/sh
+# scratchpad: Super+Ctrl+A, Sway's "scratchpad show" without Slack's main
+# window (Super+S has that). A scratchpad window shown on screen goes back;
+# otherwise the next hidden one comes out, so pressing again cycles them.
+set -u
+slack=$(~/.config/sway/slack id)
+tree=$(swaymsg -t get_tree)
+shown=$(printf '%s' "$tree" | jq -r --arg s "$slack" '
+  .nodes[].nodes[] | select(.name != "__i3_scratch") | ..
+  | objects | select((.scratchpad_state? // "none") != "none" and .visible == true
+                     and (.id | tostring) != $s) | .id' | head -1)
+if [ -n "$shown" ]; then exec swaymsg -q "[con_id=$shown] move scratchpad"; fi
+next=$(printf '%s' "$tree" | jq -r --arg s "$slack" '
+  .nodes[].nodes[] | select(.name == "__i3_scratch") | .floating_nodes[]
+  | select((.id | tostring) != $s) | .id' | head -1)
+[ -n "$next" ] && exec swaymsg -q "[con_id=$next] scratchpad show"
+exit 0

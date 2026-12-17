@@ -1,0 +1,32 @@
+#!/bin/sh
+# slack [switcher|adopt]: Slack's main window (the Flatpak's first, so oldest,
+# window; huddles and calls open their own) is kept in the scratchpad.
+#   Super+S  main window focused: back to the scratchpad; otherwise bring it
+#            out and focus it (from the scratchpad or another workspace), or
+#            start Slack.
+#   Super+M  the same, then open Slack's quick switcher (Ctrl+K): channels,
+#            DMs and people, unreads first; already focused: just that.
+#   adopt    (Sway, on each new Slack window) the main window goes to the
+#            scratchpad, shown floating, sized and centred; others stay as is.
+#   id       print the main window's id (sway/scratchpad leaves it to Super+S)
+set -u
+main=$(swaymsg -t get_tree | jq -c '[.. | objects | select(.app_id? == "com.slack.Slack")]
+  | if length == 0 then null else {id: (min_by(.id) | .id), focused: (min_by(.id) | .focused), n: length} end')
+id=$(printf '%s' "$main" | jq -r '.id // empty')
+win="[con_id=$id]"
+switcher() { exec wtype -M ctrl k -m ctrl; }
+
+if [ "${1:-}" = id ]; then printf '%s\n' "$id"; exit 0; fi
+if [ "${1:-}" = adopt ]; then
+  [ "$(printf '%s' "$main" | jq -r '.n')" = 1 ] || exit 0   # not the main window
+  exec swaymsg -q "$win move scratchpad, scratchpad show, resize set 80 ppt 85 ppt, move position center"
+fi
+
+if [ -z "$id" ]; then exec flatpak run com.slack.Slack; fi
+if [ "$(printf '%s' "$main" | jq -r '.focused')" = true ]; then
+  [ "${1:-}" = switcher ] && switcher
+  exec swaymsg -q "$win move scratchpad"
+fi
+swaymsg -q "$win focus"   # also shows it from the scratchpad
+[ "${1:-}" = switcher ] && { sleep 0.15; switcher; }
+exit 0

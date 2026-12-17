@@ -1,0 +1,9 @@
+#!/bin/sh
+# Notification pause for the bar. No argument: print "dnd N" while paused
+# (N = notifications waiting), nothing otherwise. "toggle": pause or resume.
+if [ "$1" = toggle ]; then
+  dunstctl set-paused toggle
+  pkill --signal SIGRTMIN+8 -x waybar
+elif [ "$(dunstctl is-paused)" = true ]; then
+  echo "dnd $(dunstctl count waiting)"
+fi

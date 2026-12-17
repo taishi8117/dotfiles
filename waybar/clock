@@ -1,0 +1,7 @@
+#!/bin/bash
+# Local time and Unix time, updated on each second boundary.
+while :; do
+  date "+%m/%d %H:%M:%S <span color='#9A9284'>%s</span>"
+  ns=$(date +%N)
+  sleep "0.$(printf %09d $((1000000000 - 10#$ns)))"
+done

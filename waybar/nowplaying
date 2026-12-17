@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Now playing for the bar: "♪ artist – title". A short title takes its own
+width; one longer than WIDTH cells (Japanese counts two; markup() spaces it
+to exactly two) shows in that fixed width (class "long", style.css) and
+scrolls. Paused: grey and still; nothing when no player is playing or
+paused. One JSON line per tick. Clicks are bound in config.jsonc."""
+import json, subprocess, sys, time, unicodedata, html
+
+# One character every TICK seconds, on a fixed schedule; the player is asked
+# only every POLL seconds (asking takes a varying time, which made steps
+# uneven). A new title holds still for HOLD seconds before it scrolls.
+WIDTH, TICK, POLL, HOLD, GAP = 32, 0.25, 1.0, 1.5, '   ·   '
+STONE = '#9A9284'
+
+def cells(ch):
+    return 2 if unicodedata.east_asian_width(ch) in 'WF' else 1
+
+def window(text, start):
+    """WIDTH cells of text from cell `start`, padded with spaces. Scrolling
+    by cells, not characters, moves a wide (Japanese) character in two
+    steps: its second half shows as a space, as does one cut at the end."""
+    grid = []
+    for ch in text:
+        grid += [ch, None] if cells(ch) == 2 else [ch]   # None: second half
+    out = []
+    for k in range(WIDTH):
+        c = grid[(start + k) % len(grid)]
+        if c is None:                                     # half of a wide char
+            out.append(' ' if k == 0 else '')
+        elif cells(c) == 2 and k == WIDTH - 1:            # cut at the end
+            out.append(' ')
+        else:
+            out.append(c)
+    return ''.join(out)
+
+# The bar font draws an 8 px cell; its Japanese fallback is 13 px wide, so
+# each wide character gets 3 px of letter spacing (3072 = 3 * 1024) to make
+# exactly two cells (measured with Pango; 1 px less at the very end of the
+# text, which style.css's fixed width absorbs). Latin stays in the bar font.
+CJK = '<span font_family="Noto Sans CJK JP" letter_spacing="3072">{}</span>'
+
+def markup(text):
+    """Escaped markup for text, Japanese runs spaced to two cells a character."""
+    out, run = [], ''
+    for ch in text:
+        if cells(ch) == 2:
+            run += ch
+            continue
+        if run:
+            out.append(CJK.format(html.escape(run))); run = ''
+        out.append(html.escape(ch))
+    if run:
+        out.append(CJK.format(html.escape(run)))
+    return ''.join(out)
+
+def length(text):
+    return sum(map(cells, text))
+
+def now():
+    r = subprocess.run(['playerctl', 'metadata', '--format',
+                        '{{status}}\t{{artist}}\t{{title}}\t{{playerName}}'],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        return None
+    status, artist, title, player = (r.stdout.rstrip('\n').split('\t') + [''] * 4)[:4]
+    if status not in ('Playing', 'Paused') or not (artist or title):
+        return None
+    return status, ' – '.join(x for x in (artist, title) if x), player
+
+offset, last, info, polled, held = 0, None, None, 0.0, 0.0
+due = time.monotonic()
+while True:
+    t = time.monotonic()
+    if t - polled >= POLL:
+        info, polled = now(), t
+    if info is None:
+        line = {'text': ''}
+    else:
+        status, text, player = info
+        if text != last:
+            offset, last, held = 0, text, t + HOLD
+        long = length(text) > WIDTH
+        scrolling = long and status == 'Playing'
+        shown = (window(text + GAP, offset) if scrolling
+                 else window(text, 0) if long else text)
+        if scrolling and t >= held:
+            offset = (offset + 1) % length(text + GAP)
+        body = markup(shown)
+        line = {'text': f"<span color='{STONE}'>♪</span> {body}" if status == 'Playing'
+                        else f"<span color='{STONE}'>♪ {body}</span>",
+                'tooltip': f'{player}: {text}',
+                'class': 'long' if long else 'short'}
+    print(json.dumps(line, ensure_ascii=False), flush=True)
+    due += TICK
+    time.sleep(max(0.0, due - time.monotonic()))
+    if due < time.monotonic() - 1:   # after a suspend: don't race to catch up
+        due = time.monotonic()

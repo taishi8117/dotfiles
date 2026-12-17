@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""World clocks for waybar (custom/world, a continuous script): "sfo 02 nyc 05
+utc 10 ber 11 tyo 19", each city's hour, redrawn on the minute.
+
+Time travel: scrolling on the clocks moves them an hour back or forward (up
+earlier, down later, as the calendar's months); the bar shows the shift
+("+3h") and the card shows every city at that moment. A click, or 30 s
+without scrolling, comes back to now.
+  world             the bar segment (waybar runs this)
+  world shift N     move the shown time N hours (the scroll handlers)
+  world now         back to now (the click)
+The shift lives in $XDG_RUNTIME_DIR/world-offset ("hours set-at"); a shift or
+a click wakes every running segment (one per bar, so per screen) with SIGUSR1.
+
+Card: one row per city: its time, its weekday when it differs from yours, how
+high its sun is for this hour and the four after it (worked out from the
+city's coordinates), and the part of its day."""
+import datetime as dt, glob, json, math, os, signal, sys, time
+from zoneinfo import ZoneInfo
+
+from card import BARS, dim, green, label
+
+# code, time zone, latitude, longitude
+CITIES = [
+    ('sfo', 'America/Los_Angeles', 37.77, -122.42),
+    ('nyc', 'America/New_York', 40.71, -74.01),
+    ('utc', 'Etc/UTC', 51.48, 0.0),          # Greenwich
+    ('ber', 'Europe/Berlin', 52.52, 13.40),
+    ('tyo', 'Asia/Tokyo', 35.68, 139.69),
+]
+STATE = os.path.join(os.environ['XDG_RUNTIME_DIR'], 'world-offset')
+IDLE = 30            # seconds after the last scroll before coming back to now
+
+
+def read_offset():
+    """The shift in hours, 0 once IDLE seconds have passed since it was set;
+    and when it expires."""
+    try:
+        hours, at = open(STATE).read().split()
+        hours, at = int(hours), float(at)
+    except (OSError, ValueError):
+        return 0, None
+    if hours == 0 or time.time() - at >= IDLE:
+        return 0, None
+    return hours, at + IDLE
+
+
+def write_offset(hours):
+    """Store the shift (whole, never half-written) and wake the segments."""
+    tmp = f'{STATE}.{os.getpid()}'
+    with open(tmp, 'w') as f:
+        f.write(f'{hours} {time.time()}\n')
+    os.replace(tmp, STATE)
+    for proc in glob.glob('/proc/[0-9]*'):
+        if ready(proc):
+            try:
+                os.kill(int(proc[6:]), signal.SIGUSR1)
+            except OSError:
+                pass                          # it just ended
+
+
+def ready(proc):
+    """A running segment: this script, with its SIGUSR1 handler in place. A
+    viewer of the file (less waybar/world) or a segment still starting has no
+    handler, and SIGUSR1 would end it."""
+    try:
+        argv = open(f'{proc}/cmdline', 'rb').read().split(b'\0')
+        caught = next(l for l in open(f'{proc}/status') if l.startswith('SigCgt:'))
+        return (len(argv) > 1 and argv[1].endswith(b'waybar/world')
+                and int(caught.split()[1], 16) >> (signal.SIGUSR1 - 1) & 1)
+    except (OSError, StopIteration, ValueError):
+        return False
+
+
+def sun_elevation(when, lat, lon):
+    """The sun's height above the horizon in degrees (NOAA's approximation)."""
+    utc = when.astimezone(dt.timezone.utc)
+    day = utc.timetuple().tm_yday
+    hour = utc.hour + utc.minute / 60
+    g = 2 * math.pi / 365 * (day - 1 + (hour - 12) / 24)
+    decl = (0.006918 - 0.399912 * math.cos(g) + 0.070257 * math.sin(g)
+            - 0.006758 * math.cos(2 * g) + 0.000907 * math.sin(2 * g)
+            - 0.002697 * math.cos(3 * g) + 0.00148 * math.sin(3 * g))
+    eqtime = 229.18 * (0.000075 + 0.001868 * math.cos(g) - 0.032077 * math.sin(g)
+                       - 0.014615 * math.cos(2 * g) - 0.040849 * math.sin(2 * g))
+    solar_min = hour * 60 + eqtime + 4 * lon
+    ha = math.radians(solar_min / 4 - 180)
+    la = math.radians(lat)
+    cos_zen = math.sin(la) * math.sin(decl) + math.cos(la) * math.cos(decl) * math.cos(ha)
+    return 90 - math.degrees(math.acos(max(-1, min(1, cos_zen))))
+
+
+def gauge(when, lat, lon):
+    """Light for this hour and the next four: ▁ night … █ high sun."""
+    out = ''
+    for h in range(5):
+        e = sun_elevation(when + dt.timedelta(hours=h), lat, lon)
+        out += BARS[0] if e < -6 else BARS[1] if e < 0 else BARS[min(7, 2 + int(e / 10))]
+    return out
+
+
+def part_of_day(when, lat, lon):
+    e = sun_elevation(when, lat, lon)
+    rising = sun_elevation(when + dt.timedelta(minutes=30), lat, lon) > e
+    if e < -6:
+        return 'evening' if 17 <= when.hour < 22 else 'night'
+    if e < 0:
+        return 'dawn' if rising else 'dusk'
+    if when.hour >= 18:
+        return 'evening'                       # a summer sun still up
+    # Near its peak the sun's height barely changes across two hours.
+    hour = dt.timedelta(hours=1)
+    if abs(sun_elevation(when + hour, lat, lon) - sun_elevation(when - hour, lat, lon)) < 4:
+        return 'midday'
+    return 'morning' if rising else 'afternoon'
+
+
+def render(shift):
+    # Add the hours in UTC, then convert, so a DST change in between is counted.
+    when = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=shift)).astimezone()
+    clocks = ' '.join(f"{dim(c)} {when.astimezone(ZoneInfo(tz)):%H}" for c, tz, _, _ in CITIES)
+    tag = f"{shift:+d}h"
+    text = f"{green(tag)} {clocks}" if shift else clocks
+    rows = [label(tag if shift else 'now', f"{when:%a %H:%M} here")]
+    for code, tz, lat, lon in CITIES:
+        t = when.astimezone(ZoneInfo(tz))
+        day = f'{t:%a}' if t.date() != when.date() else '   '
+        rows.append(label(code, f"{t:%H:%M}  {day}  {gauge(t, lat, lon)}  {part_of_day(t, lat, lon)}"))
+    rows += ['', dim('scroll: travel in time · click: back to now' if shift else 'scroll to travel in time')]
+    return {'text': text, 'tooltip': '\n'.join(rows)}
+
+
+class Wake(Exception):
+    pass
+
+
+def main():
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)      # waybar went away: end quietly
+    # SIGUSR1 (a scroll) cuts the wait short; one that comes while drawing is
+    # remembered, so the next wait is skipped. Wake is raised at most once per
+    # wait, and only inside the try that catches it, whenever signals land.
+    state = {'pending': False, 'sleeping': False}
+
+    def wake(*_):
+        state['pending'] = True
+        if state['sleeping']:
+            state['sleeping'] = False                  # once: later ones only mark pending
+            raise Wake
+    signal.signal(signal.SIGUSR1, wake)                # only now may it be woken
+    while True:
+        state['pending'] = False
+        shift, expires = read_offset()
+        print(json.dumps(render(shift)), flush=True)
+        wait = 60 - time.time() % 60                   # the next minute
+        if expires:
+            wait = min(wait, max(0.1, expires - time.time()))
+        try:
+            state['sleeping'] = True
+            if not state['pending']:
+                time.sleep(wait)
+            state['sleeping'] = False
+        except Wake:
+            pass
+
+
+if __name__ == '__main__':
+    if sys.argv[1:2] == ['shift']:
+        write_offset(max(-48, min(48, read_offset()[0] + int(sys.argv[2]))))
+    elif sys.argv[1:2] == ['now']:
+        write_offset(0)
+    else:
+        main()

@@ -43,7 +43,6 @@ RUN chown -R sirius:sirius /home/sirius
 USER sirius
 ENV HOME /home/sirius
 ENV TERM xterm-256color
-ENV ZPLUG_HOME /home/sirius/.zplug
 ENV LANG en_US.UTF-8
 ENV DOTFILES_DOCKER true
 WORKDIR /home/sirius/dotfiles

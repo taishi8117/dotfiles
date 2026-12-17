@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""System segment for waybar (custom/sys, a continuous script): "cpu 13%
+mem 9.3G ac 79%" every 3 s (the battery every 12 s), as waybar's own cpu,
+memory and battery modules drew it (bat on battery, chg charging, ac plugged in; red at 15 % and below on
+battery). Tooltip, in the network card's style (waybar/card.py):
+
+  cpu      usage · load · package temperature · fan
+  last min a sparkline of usage, with its peak
+  top      the apps using the most CPU over the last 12 s
+  memory   used of total · cache · swap
+  top      the apps holding the most memory (PSS, so shared pages count once)
+  battery  state, power and time left, or held at the charge limit
+  health   capacity against design · cycles
+  profile  the power profile
+  plus a row for each wireless device that reports its battery (a mouse).
+
+Apps are processes grouped by name. Standard library only."""
+import glob, json, os, signal, time
+from collections import defaultdict, deque
+
+from card import dim, esc, label, red, run, spark
+
+STEP, WINDOW = 3, 20           # seconds per sample; samples in the sparkline (1 min)
+BAT = '/sys/class/power_supply/BAT0'
+TICK = os.sysconf('SC_CLK_TCK')
+NCPU = os.cpu_count() or 1
+
+
+def read(path, default=''):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+def cpu_times():
+    """(busy, total) jiffies of all CPUs together."""
+    v = [int(x) for x in read('/proc/stat').split('\n', 1)[0].split()[1:]]
+    idle = v[3] + v[4]
+    return sum(v) - idle, sum(v)
+
+
+def proc_ticks():
+    """{pid: (name, utime + stime)} for every process we can read."""
+    out = {}
+    for d in glob.glob('/proc/[0-9]*'):
+        s = read(f'{d}/stat')
+        if ')' in s:
+            name = s[s.index('(') + 1:s.rindex(')')]
+            f = s[s.rindex(')') + 2:].split()
+            out[d] = (name, int(f[11]) + int(f[12]))
+    return out
+
+
+def top_cpu(before, after, wall):
+    use = defaultdict(float)
+    for pid, (name, t) in after.items():
+        if pid in before:
+            use[name] += (t - before[pid][1]) / TICK / wall / NCPU * 100
+    best = sorted(use.items(), key=lambda kv: -kv[1])[:3]
+    return ' · '.join(f'{esc(n)} {u:.0f}%' for n, u in best if u >= 0.5) or 'nothing busy'
+
+
+def top_mem():
+    use = defaultdict(int)
+    for d in glob.glob('/proc/[0-9]*'):
+        pss = next((l.split()[1] for l in read(f'{d}/smaps_rollup').splitlines() if l.startswith('Pss:')), None)
+        if pss:
+            s = read(f'{d}/stat')
+            use[s[s.index('(') + 1:s.rindex(')')]] += int(pss) * 1024
+    best = sorted(use.items(), key=lambda kv: -kv[1])[:3]
+    return ' · '.join(f'{esc(n)} {gb(b)}' for n, b in best)
+
+
+def gb(b):
+    return f'{b / 2**30:.1f} GB' if b < 10 * 2**30 else f'{b / 2**30:.0f} GB'
+
+
+def meminfo():
+    m = {l.split(':')[0]: int(l.split()[1]) * 1024 for l in read('/proc/meminfo').splitlines()}
+    return m['MemTotal'], m['MemTotal'] - m['MemAvailable'], m.get('Cached', 0), m['SwapTotal'] - m['SwapFree']
+
+
+def hwmon(name, file):
+    for h in glob.glob('/sys/class/hwmon/hwmon*'):
+        if read(f'{h}/name') == name:
+            return read(f'{h}/{file}')
+    return ''
+
+
+def hm(hours):
+    return f'{int(hours)}h {int(hours % 1 * 60):02d}m'
+
+
+def battery():
+    """(bar text, battery row, health row)."""
+    if not os.path.isdir(BAT):
+        return '', 'none', ''
+    cap, status = int(read(f'{BAT}/capacity', '0')), read(f'{BAT}/status')
+    now, full = int(read(f'{BAT}/energy_now', '0')), int(read(f'{BAT}/energy_full', '0'))
+    design, power = int(read(f'{BAT}/energy_full_design', '0')), int(read(f'{BAT}/power_now', '0'))
+    lo, hi = read(f'{BAT}/charge_control_start_threshold'), read(f'{BAT}/charge_control_end_threshold')
+    if status == 'Charging':
+        word, value = 'chg', f'{cap}%'
+        target = full * (int(hi) if hi else 100) / 100
+        row = f'{cap}% · charging{f" to {hi}%" if hi else ""} · {power / 1e6:.1f} W' + (f' · full in {hm((target - now) / power)}' if power else '')
+    elif status == 'Discharging':
+        word, value = 'bat', f'{cap}%' if cap > 15 else red(f'{cap}%')
+        row = f'{cap}% · on battery · {power / 1e6:.1f} W' + (f' · {hm(now / power)} left' if power else '')
+    else:
+        word, value = 'ac', f'{cap}%'
+        row = f'{cap}% · on AC · ' + (f'held at the {lo}–{hi}% limit' if hi and cap >= int(lo or 0) else 'full')
+    health = f'{full / design * 100:.0f}% of design · {read(f"{BAT}/cycle_count", "?")} cycles' if design else ''
+    return f'{dim(word)} {value}', row, health
+
+
+def devices():
+    """Rows for wireless devices that report a battery (Logitech: hidpp)."""
+    rows = []
+    for d in sorted(glob.glob('/sys/class/power_supply/*')):
+        if read(f'{d}/scope') != 'Device':
+            continue
+        level = read(f'{d}/capacity') and f"{read(f'{d}/capacity')}%" or read(f'{d}/capacity_level').lower()
+        kind = 'keyboard' if 'keyboard' in read(f'{d}/model_name').lower() else 'mouse'
+        rows.append(label(kind, f"{esc(read(f'{d}/model_name'))} · {red(level) if level in ('low', 'critical') else level}"))
+    return rows
+
+
+def profile():
+    pp = 'org.freedesktop.UPower.PowerProfiles'
+    out = run('busctl', 'get-property', pp, '/org/freedesktop/UPower/PowerProfiles', pp, 'ActiveProfile')
+    return out.split('"')[1] if '"' in out else '–'
+
+
+def main():
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # waybar went away: end quietly
+    hist = deque([0.0] * WINDOW, WINDOW)
+    prev, procs, t0 = cpu_times(), proc_ticks(), time.monotonic()
+    slow, tick = {}, 0
+    while True:
+        time.sleep(STEP)
+        cur = cpu_times()
+        usage = 100 * (cur[0] - prev[0]) / max(1, cur[1] - prev[1])
+        hist.append(usage)
+        prev = cur
+        if tick % 4 == 0:                      # the slower facts, every 12 s
+            nprocs, t1 = proc_ticks(), time.monotonic()
+            slow = {'cpu': top_cpu(procs, nprocs, t1 - t0), 'mem': top_mem(),
+                    'profile': profile(), 'devices': devices(),
+                    # the battery's files ask the embedded controller: not every 3 s
+                    'battery': battery()}
+            procs, t0 = nprocs, t1
+        tick += 1
+        total, used, cached, swap = meminfo()
+        bat_text, bat_row, health = slow['battery']
+        temp = hwmon('coretemp', 'temp1_input')
+        fan = hwmon('thinkpad', 'fan1_input')
+        load = ' '.join(read('/proc/loadavg').split()[:3])
+        line, peak = spark(list(hist))
+        text = f"{dim('cpu')} {usage:02.0f}% {dim('mem')} {used / 2**30:.1f}G {bat_text}"
+        rows = [
+            label('cpu', f"{usage:.0f}% · load {load}" + (f" · {int(temp) / 1000:.0f}°" if temp else '')
+                  + (f" · fan {fan} rpm" if fan not in ('', '0') else ' · fan off' if fan == '0' else '')),
+            label('last min', f'{line}  peak {peak:.0f}%'),
+            label('top', slow['cpu']),
+            label('memory', f'{gb(used)} of {gb(total)} · cache {gb(cached)} · swap {gb(swap) if swap else "0"}'),
+            label('top', slow['mem']),
+            label('battery', bat_row),
+        ] + ([label('health', health)] if health else []) + [label('profile', slow['profile'])] + slow['devices']
+        print(json.dumps({'text': text, 'tooltip': '\n'.join(rows)}), flush=True)
+
+
+if __name__ == '__main__':
+    main()

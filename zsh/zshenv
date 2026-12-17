@@ -13,6 +13,17 @@
 #===============================================================================
 
   export DOTFILES_BASE="${HOME}/dotfiles"
+
+  # Inside a toolbox/distrobox container: look terminals up in the host's
+  # database first (mounted at /run/host; the image's own is still searched
+  # after it), so ones the image lacks work (Ubuntu has no "alacritty"
+  # entry). TERMINFO rather than TERMINFO_DIRS: toolbox's start-up check
+  # (/etc/profile.d/toolbox.sh, sourced below) reads only TERMINFO. Re-setting
+  # TERM makes zsh load the entry.
+  if [ -e /run/.containerenv ] && [ -d /run/host/usr/share/terminfo ]; then
+    export TERMINFO=/run/host/usr/share/terminfo
+    export TERM="$TERM"
+  fi
   export EDITOR=nvim
 
   # load profile
@@ -30,7 +41,7 @@
 #===============================================================================
 
   export DOTFILES_ZSH_BASE="${DOTFILES_BASE}/zsh"
-  export ZPLUG_HOME="${HOME}/.zplug"
+  export ZSH_PLUGIN_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/zsh/plugins"
 
   # 実行したプロセスの消費時間が3秒以上かかったら
   # 自動的に消費時間の統計情報を表示する。
@@ -70,6 +81,6 @@
   #  >>> STYLE_MAP.keys()
   #
   export ZSH_COLORIZE_STYLE="monokai"
-. "$HOME/.cargo/env"
+[ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 
-export PATH="$PATH:/home/charon/.foundry/bin"
+[ -d "$HOME/.foundry/bin" ] && export PATH="$PATH:$HOME/.foundry/bin"

@@ -1,0 +1,97 @@
+#!/bin/sh
+# paste: Ctrl+Shift+V in Alacritty (alacritty/orion.toml), next to Alacritty's
+# own Paste, which handles text. An image, or files copied in the file manager,
+# become paths typed into the prompt, which Claude Code attaches: when the terminal is
+# connected to another host (mosh or ssh, also inside Orion's tmux) they are
+# uploaded there first, to ~/.cache/orion-paste/ (private; pastes older than a
+# day are removed on the next upload).
+set -u
+
+# Text: Alacritty's own Paste, bound to the same key, has done it.
+paste_text() { exit 0; }
+fail() { notify-send -c orion -a paste "Paste failed" "$1"; exit 1; }
+command -v wtype >/dev/null || fail "wtype isn't installed (rpm-ostree install wtype)."
+
+# host_of PID: the host that process, or one below it, is connected to with
+# mosh or ssh; through a tmux client, the pane that client shows.
+host_of() {
+  pid=$1
+  args=$(ps -o args= -p "$pid") || return 1
+  case $(ps -o comm= -p "$pid") in
+    mosh-client)   # args: mosh-client -# <the mosh command line> | IP PORT
+      # shellcheck disable=SC2086
+      set -- ${args#*-# }
+      while [ $# -gt 0 ]; do
+        case $1 in
+          -p|--port|--ssh|--client|--server|--predict|--family|--bind-server|--experimental-remote-ip) shift 2 ;;
+          -*) shift ;;
+          *) echo "$1"; return 0 ;;
+        esac
+      done ;;
+    ssh)
+      # shellcheck disable=SC2086
+      set -- $args; shift
+      while [ $# -gt 0 ]; do
+        case $1 in
+          -[BbcDEeFIiJLlmOoPpQRSWw]) shift 2 ;;   # options that take a value
+          -*) shift ;;
+          *) echo "$1"; return 0 ;;
+        esac
+      done ;;
+    tmux*)
+      pane=$(tmux display-message -p -c "/dev/$(ps -o tty= -p "$pid" | tr -d ' ')" '#{pane_pid}' 2>/dev/null) &&
+        host_of "$pane" && return 0 ;;
+  esac
+  for c in $(pgrep -P "$pid"); do host_of "$c" && return 0; done
+  return 1
+}
+
+types=$(wl-paste --list-types 2>/dev/null) || paste_text
+# Text wins whenever there is any, so a text copy never becomes an upload.
+printf '%s\n' "$types" | grep -q '^text/plain' && paste_text
+files=$(printf '%s\n' "$types" | grep -qx text/uri-list &&
+  wl-paste --type text/uri-list | tr -d '\r' | grep -v '^#' | grep . |
+  python3 -c 'import sys, urllib.parse as u
+paths = [u.unquote(u.urlparse(l.strip()).path) for l in sys.stdin if l.startswith("file://")]
+print("\n".join(paths))')
+img=$(printf '%s\n' "$types" | grep -m1 -x image/png || printf '%s\n' "$types" | grep -m1 '^image/')
+[ -n "$files" ] || [ -n "$img" ] || paste_text
+
+focused=$(swaymsg -t get_tree | jq -r '.. | objects | select(.focused == true) | .pid')
+host=
+for c in $(pgrep -P "$focused"); do host=$(host_of "$c") && break; done
+stamp=$(date +%Y%m%d-%H%M%S)
+
+# put NAME: stdin to the host's paste folder; prints its path there.
+put() {
+  name=$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')
+  ssh -o BatchMode=yes -o ConnectTimeout=5 "$host" "d=\$HOME/.cache/orion-paste
+    mkdir -p -m 700 \"\$d\" && find \"\$d\" -mindepth 1 -maxdepth 1 -mmin +1440 -exec rm -rf {} + ;
+    mkdir -p \"\$d/$stamp\" && cat > \"\$d/$stamp/$name\" && printf '%s\n' \"\$d/$stamp/$name\""
+}
+# A path as typed: anything unusual backslash-escaped.
+esc() { sed 's/[^A-Za-z0-9._/@:+=,-]/\\&/g'; }
+
+out=
+if [ -n "$img" ]; then
+  name="clipboard.${img#image/}"
+  if [ -n "$host" ]; then
+    p=$(wl-paste --type "$img" | put "$name") || fail "Couldn't copy the image to $host."
+  else
+    p="$HOME/.cache/orion-paste/$stamp/$name"
+    mkdir -p -m 700 "${p%/*}" && wl-paste --type "$img" > "$p" || fail "Couldn't save the image."
+  fi
+  out=$(printf '%s' "$p" | esc)
+else
+  while IFS= read -r f; do
+    [ -f "$f" ] || continue
+    if [ -n "$host" ]; then
+      p=$(put "${f##*/}" < "$f") || fail "Couldn't copy ${f##*/} to $host."
+    else p=$f; fi
+    out="$out${out:+ }$(printf '%s' "$p" | esc)"
+  done <<EOF
+$files
+EOF
+  [ -n "$out" ] || paste_text
+fi
+exec wtype -- "$out "

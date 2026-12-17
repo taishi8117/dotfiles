@@ -1,0 +1,45 @@
+/* Orion launcher. Palette in sway/config.d/40-look.conf. */
+/* Start from an empty theme: the built-in one's per-state rules (light rows,
+   dashed separator) would outrank the styles below. */
+@theme "/dev/null"
+
+configuration {
+  modes: "drun,run";
+  show-icons: false;
+  drun-display-format: "{name}";
+  /* Super+Space again closes it. (Control+c is rofi's copy key.) */
+  kb-cancel: "Super+space,Alt+space,Escape";
+}
+* {
+  font: "Ioskeley Mono Term 10";
+  background-color: transparent;
+  text-color: #9A9284;
+}
+window {
+  width: 440px;
+  location: center;
+  anchor: center;
+  y-offset: -120px;
+  background-color: #1C1A17;
+  border: 1px;
+  border-color: #4E4942;
+  padding: 14px 18px;
+}
+mainbox { children: [inputbar, listview]; spacing: 6px; }
+inputbar {
+  children: [prompt, entry];
+  spacing: 8px;
+  padding: 0 0 10px;
+  border: 0 0 1px;
+  border-color: #2E2A25;
+}
+prompt { text-color: #8FA07A; }
+entry { text-color: #EFECE1; placeholder: ""; cursor-color: #8FA07A; }
+listview { lines: 8; fixed-height: false; scrollbar: false; spacing: 0; }
+element { padding: 4px 8px; }
+element-text { text-color: inherit; highlight: bold #EFECE1; }
+element selected { background-color: #2E2A25; text-color: #EFECE1; }
+element-text selected { text-color: #EFECE1; }
+/* rofi's own error dialog, readable on the dark ground */
+error-message { padding: 4px; }
+textbox { text-color: #EFECE1; }

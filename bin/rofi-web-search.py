@@ -12,6 +12,7 @@ import gzip
 import subprocess as sp
 
 import html
+import shlex
 
 
 ################################################################################
@@ -26,10 +27,27 @@ TERMINAL = ['gnome-terminal', '--'] # or ['st', '-e'] or something like that
 PREFIX = {
     'def': ('Merriam-Webster', 'https://www.merriam-webster.com/dictionary/'),
     'en': ('Google English', 'https://www.google.com/search?lr=lang_en&q='),
+    'jp': ('Google Japanese', 'https://www.google.com/search?lr=lang_ja&q='),
     'd': ('Duckduckgo', 'https://duckduckgo.com/?q='),
     'map': ('Google Maps', 'https://www.google.com/maps/search/'),
     'eth': ('Etherscan', 'https://etherscan.io/search?q=')
 }
+
+def open_url(url):
+    # WEB_SEARCH_BROWSER, when set, is the command to open URLs with (Orion's
+    # sway/web-search: Chrome in the main profile); else BROWSER's.
+    override = os.environ.get('WEB_SEARCH_BROWSER')
+    if override:
+        cmd = [os.path.expanduser(c) for c in shlex.split(override)] + [url]
+    else:
+        cmd = CONFIG['BROWSER_PATH'][BROWSER] + [url]
+    # On Sway, start the browser through the compositor so it gets the
+    # session's environment: rofi may run under XWayland (for input methods),
+    # and a browser started from it would too, drawn blurry when scaled.
+    if os.environ.get('SWAYSOCK'):
+        cmd = ['swaymsg', 'exec', ' '.join(shlex.quote(c) for c in cmd)]
+    sp.Popen(cmd, stdout=sp.DEVNULL, stderr=sp.DEVNULL, shell=False)
+
 
 def print_prefix_list():
     print('!!-- PREFIX LIST:')
@@ -58,7 +76,7 @@ def handle_prefix(search_string):
             break
 
     url = search_url + urllib.parse.quote_plus(term)
-    sp.Popen(CONFIG['BROWSER_PATH'][BROWSER] + [url], stdout=sp.DEVNULL, stderr=sp.DEVNULL, shell=False)
+    open_url(url)
 
 
 CONFIG = {
@@ -172,7 +190,7 @@ def main():
         print_prefix_list()
     else:
         url = CONFIG['SEARCH_URL'][SEARCH_ENGINE] + urllib.parse.quote_plus(search_string)
-        sp.Popen(CONFIG['BROWSER_PATH'][BROWSER] + [url], stdout=sp.DEVNULL, stderr=sp.DEVNULL, shell=False)
+        open_url(url)
 
 def validate_config(c):
     if type(c) != dict:

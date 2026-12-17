@@ -1,0 +1,19 @@
+#!/bin/sh
+# chrome-as [--as DOMAIN] [URL...]: open Chrome in the profile signed in with
+# an account at DOMAIN (the main profile's, below, by default), found in
+# Chrome's own profile list, so folder numbers and profile names don't matter.
+# Refuses rather than guess.
+# chrome-as [--as DOMAIN] --dir: print that profile's folder instead.
+# The one place the main profile's domain is written; every caller comes here.
+domain=senri.io
+case ${1:-} in --as) domain=$2; shift 2 ;; esac
+case ${1:-} in --dir) print=1; shift ;; esac
+dir=$(jq -r --arg d "@$domain" '.profile.info_cache | to_entries[]
+        | select(.value.user_name | endswith($d)) | .key' \
+      "$HOME/.config/google-chrome/Local State" 2>/dev/null | head -1)
+if [ -z "$dir" ]; then
+  notify-send -c orion -a chrome "No Chrome profile for $domain" "Sign in with a $domain account in a Chrome profile."
+  exit 1
+fi
+[ -n "${print:-}" ] && { printf '%s\n' "$dir"; exit 0; }
+exec google-chrome --profile-directory="$dir" "$@"

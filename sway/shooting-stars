@@ -1,0 +1,384 @@
+#!/usr/bin/env python3
+"""Now and then a shooting star crosses the desktop sky.
+
+A transparent, click-through layer just above the wallpaper (below every
+window), one per screen. It draws nothing between stars; while one falls it
+redraws only the strip that star crosses, on the compositor's frame clock,
+which sway stops for a surface that windows cover.
+
+Most stars come from anywhere. Around the real meteor showers' dates they
+come more often, and most fly out of the shower's radiant, placed on the
+wallpaper's own sky (wallpaper/orion-sky's projection and lean): the
+Orionids from beside Betelgeuse in October, the Geminids from beside Castor
+in December. About one star in 50 is a fireball: slower, brighter, tinted,
+flaring and breaking up at the end.
+
+  shooting-stars                  run (sway starts it; one per session)
+  shooting-stars now [N]          N stars right away (default 1; 50 is mayhem)
+  shooting-stars fireball         a fireball right away
+  shooting-stars shower NAME [N]  N stars (default 20) from a shower's radiant
+                                  (quadrantids lyrids eta-aquariids perseids
+                                  orionids leonids geminids ursids)
+
+Settings, read before each wait (an edit applies from the next star):
+~/.config/shooting-stars.conf, lines "key = value":
+  every = 300       mean seconds between stars on a quiet night; 0 = none
+  count = 1         stars at a time
+  showers = on      busier around the real showers, from their radiants
+  fireballs = on    about one star in 50 is a fireball
+"""
+import datetime as dt
+import importlib.machinery
+import importlib.util
+import math
+import os
+import random
+import signal
+import sys
+import traceback
+
+import cairo
+import gi
+gi.require_version('Gdk', '3.0')
+gi.require_version('Gtk', '3.0')
+gi.require_version('GtkLayerShell', '0.1')
+from gi.repository import Gdk, GLib, GLibUnix, Gtk, GtkLayerShell  # noqa: E402
+
+CONF = os.path.expanduser('~/.config/shooting-stars.conf')
+RUN = os.environ['XDG_RUNTIME_DIR']
+PID, NOW = os.path.join(RUN, 'shooting-stars.pid'), os.path.join(RUN, 'shooting-stars.now')
+DEFAULTS = {'every': 300.0, 'count': 1, 'showers': True, 'fireballs': True}
+MOST = 500        # stars at once, from the settings or a command
+TINTS = ((0.55, 0.95, 0.65), (1.0, 0.68, 0.42))     # magnesium green, sodium orange
+# name: peak (month, day), rate at peak (ZHR), days at half rate either side,
+# radiant (right ascension hours, declination degrees)
+SHOWERS = {'quadrantids': ((1, 3), 110, 0.5, (15.33, 49)), 'lyrids': ((4, 22), 18, 1.0, (18.07, 34)),
+           'eta-aquariids': ((5, 6), 50, 4.0, (22.53, -1)), 'perseids': ((8, 12), 100, 2.5, (3.20, 58)),
+           'orionids': ((10, 21), 20, 3.0, (6.33, 16)), 'leonids': ((11, 17), 15, 1.0, (10.27, 22)),
+           'geminids': ((12, 14), 150, 1.5, (7.47, 33)), 'ursids': ((12, 22), 10, 0.7, (14.47, 76))}
+SPORADIC = 30     # a shower at this rate doubles how often stars come
+
+
+def load_sky():
+    """wallpaper/orion-sky, next to this script in the repo: its projection
+    and lean place the radiants on the wallpaper's sky."""
+    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', 'wallpaper', 'orion-sky')
+    loader = importlib.machinery.SourceFileLoader('orion_sky', path)
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader('orion_sky', loader))
+    loader.exec_module(module)
+    return module
+
+
+SKY = load_sky()
+CREAM = tuple(c / 255 for c in SKY.CREAM)
+
+
+def settings():
+    s = dict(DEFAULTS)
+    try:
+        for line in open(CONF):
+            k, _, v = line.partition('=')
+            k, v = k.strip(), v.split('#')[0].strip()
+            if k in s and v:
+                if isinstance(DEFAULTS[k], bool):
+                    s[k] = v.lower() in ('on', 'yes', 'true', '1')
+                    continue
+                n = float(v)
+                if math.isfinite(n) and n >= 0:        # else keep the default
+                    s[k] = min(int(n), MOST) if k == 'count' else n
+    except (OSError, ValueError):
+        pass                                   # missing or odd: the defaults
+    return s
+
+
+def parse(words):
+    """A command: ('now', N), ('fireball', 1) or ('shower', N, NAME); None if
+    it isn't one. The command line and the running sky both read it here."""
+    def number(ws, default):
+        if not ws:
+            return default
+        if len(ws) == 1 and ws[0].isascii() and ws[0].isdigit():
+            return min(int(ws[0]), MOST)
+        return None
+    if words[:1] == ['now'] and len(words) <= 2:
+        n = number(words[1:], 1)
+        return ('now', n) if n is not None else None
+    if words == ['fireball']:
+        return ('fireball', 1)
+    if words[:1] == ['shower'] and 2 <= len(words) <= 3 and words[1] in SHOWERS:
+        n = number(words[2:], 20)
+        return ('shower', n, words[1]) if n is not None else None
+    return None
+
+
+def activity(today):
+    """Each shower's rate today: its peak rate, falling off with the days
+    from its peak (this year's, last year's or next year's, the nearest)."""
+    rates = {}
+    for name, ((month, day), zhr, half, _) in SHOWERS.items():
+        days = min(abs((today - dt.date(today.year + k, month, day)).days) for k in (-1, 0, 1))
+        rates[name] = zhr * 0.5 ** ((days / half) ** 2)
+    return rates
+
+
+class Star:
+    """One streak from (x0, y0) along (dx, dy): the head bright, the tail
+    fading, quick to appear and slow to go. A fireball also tints, flares
+    near its end, breaks into fragments and leaves a faint train."""
+
+    def __init__(self, x0, y0, dx, dy, travel, tail, life, width, colour=CREAM, delay=0.0, fireball=False):
+        self.x0, self.y0, self.dx, self.dy = x0, y0, dx, dy
+        self.travel, self.tail, self.life, self.width = travel, tail, life, width
+        self.colour, self.fireball = colour, fireball
+        # Its clock starts now, not at its first frame: stars made while the
+        # screen is locked, off or covered run out unseen instead of all
+        # falling at once on return. (Frame time and this are one clock.)
+        self.start = GLib.get_monotonic_time() / 1e6 + delay
+        self.fragments, self.split = [], False
+        # Everything it will ever cover, glow included: only this is redrawn.
+        xs = (x0 - dx * tail, x0 + dx * travel)
+        ys = (y0 - dy * tail, y0 + dy * travel)
+        m = 8 * width + 2
+        self.box = (int(min(xs) - m), int(min(ys) - m), int(abs(xs[1] - xs[0]) + 2 * m) + 1,
+                    int(abs(ys[1] - ys[0]) + 2 * m) + 1)
+
+    def head(self, t):
+        ease = 1 - (1 - t) ** 2 if not self.fireball else t * (1.4 - 0.4 * t)   # a fireball barely slows
+        return self.x0 + self.dx * self.travel * ease, self.y0 + self.dy * self.travel * ease
+
+    def draw(self, cr, now):
+        t = (now - self.start) / self.life
+        if t < 0:
+            return True
+        if t >= 1:
+            return False
+        alpha = min(1, t * 6) * (1 - t) ** 1.5
+        glow = 4 * self.width
+        hx, hy = self.head(t)
+        if self.fireball:
+            flare = math.exp(-((t - 0.78) / 0.05) ** 2)
+            alpha, glow = min(1, alpha * (1.3 + 1.2 * flare)), glow * (1 + flare)
+            if not self.split and t >= 0.8:
+                self.split = True
+                for _ in range(random.randint(2, 3)):
+                    turn = math.radians(random.uniform(-7, 7))
+                    dx = self.dx * math.cos(turn) - self.dy * math.sin(turn)
+                    dy = self.dx * math.sin(turn) + self.dy * math.cos(turn)
+                    self.fragments.append(Star(hx, hy, dx, dy, self.travel * random.uniform(0.12, 0.22),
+                                               self.tail * 0.3, random.uniform(0.4, 0.8),
+                                               self.width * 0.55, self.colour))
+            # the train: a faint line where it has been, fading as it goes
+            cr.set_source_rgba(*self.colour, 0.12 * (1 - t) ** 0.6)
+            cr.set_line_width(self.width * 0.6)
+            cr.move_to(self.x0, self.y0)
+            cr.line_to(hx, hy)
+            cr.stroke()
+        tail = self.tail * (0.4 + 0.6 * min(1, t * 3))
+        tx, ty = hx - self.dx * tail, hy - self.dy * tail
+        g = cairo.LinearGradient(tx, ty, hx, hy)
+        g.add_color_stop_rgba(0, *self.colour, 0)
+        g.add_color_stop_rgba(1, *self.colour, 0.85 * alpha)
+        cr.set_source(g)
+        cr.set_line_width(self.width)
+        cr.set_line_cap(cairo.LINE_CAP_ROUND)
+        cr.move_to(tx, ty)
+        cr.line_to(hx, hy)
+        cr.stroke()
+        r = cairo.RadialGradient(hx, hy, 0, hx, hy, glow)
+        r.add_color_stop_rgba(0, *self.colour, 0.9 * alpha)
+        r.add_color_stop_rgba(1, *self.colour, 0)
+        cr.set_source(r)
+        cr.arc(hx, hy, glow, 0, 2 * math.pi)
+        cr.fill()
+        return True
+
+
+def make_star(w, h, delay, radiant=None, fireball=False):
+    """A star on a w x h screen: from anywhere in the upper sky, falling at a
+    shallow angle; or, given a radiant (screen x, y, maybe off-screen), flying
+    straight out of it, shorter the nearer it starts."""
+    x0, y0 = random.uniform(0.08, 0.92) * w, random.uniform(0.04, 0.55) * h
+    travel = random.uniform(0.18, 0.32) * w
+    if radiant:
+        dx, dy = x0 - radiant[0], y0 - radiant[1]
+        dist = math.hypot(dx, dy) or 1
+        dx, dy = dx / dist, dy / dist
+        travel *= min(1, 0.25 + dist / (0.6 * w))
+    else:
+        angle = math.radians(random.uniform(18, 40))
+        dx, dy = random.choice((-1, 1)) * math.cos(angle), math.sin(angle)
+    tail, life, width, colour = travel * random.uniform(0.3, 0.45), random.uniform(0.7, 1.3), random.uniform(1.0, 1.8), CREAM
+    if fireball:
+        travel, life, width = travel * 1.6, random.uniform(2.0, 3.0), random.uniform(2.4, 3.4)
+        tail = travel * 0.5
+        tint = random.choice(TINTS)
+        colour = tuple(c + (t - c) * 0.35 for c, t in zip(CREAM, tint))
+    return Star(x0, y0, dx, dy, travel, tail, life, width, colour, delay, fireball)
+
+
+class Sky(Gtk.Window):
+    """The layer on one screen."""
+
+    def __init__(self, monitor):
+        super().__init__()
+        GtkLayerShell.init_for_window(self)
+        GtkLayerShell.set_monitor(self, monitor)
+        GtkLayerShell.set_layer(self, GtkLayerShell.Layer.BOTTOM)
+        GtkLayerShell.set_namespace(self, 'shooting-stars')
+        GtkLayerShell.set_exclusive_zone(self, -1)      # the whole screen, bar included
+        GtkLayerShell.set_keyboard_mode(self, GtkLayerShell.KeyboardMode.NONE)
+        for edge in (GtkLayerShell.Edge.TOP, GtkLayerShell.Edge.BOTTOM,
+                     GtkLayerShell.Edge.LEFT, GtkLayerShell.Edge.RIGHT):
+            GtkLayerShell.set_anchor(self, edge, True)
+        self.set_visual(self.get_screen().get_rgba_visual())
+        self.set_app_paintable(True)
+        self.stars, self.tick = [], None
+        self.connect('draw', self.on_draw)
+        self.show_all()
+        self.input_shape_combine_region(cairo.Region())  # clicks go through
+
+    def radiant(self, name):
+        """A shower's radiant on this screen, where the wallpaper's sky has
+        it: the scene is laid out in SKY.SCENE units, filled (centred, cropped)."""
+        ra, dec = SHOWERS[name][3]
+        x, y = SKY.projector(SKY.DESKTOP, SKY.angle_now() or 0.0)(ra, dec)
+        (sw, sh), a = SKY.SCENE, self.get_allocation()
+        k = max(a.width / sw, a.height / sh)
+        return (a.width - sw * k) / 2 + x * k, (a.height - sh * k) / 2 + y * k
+
+    def fall(self, delay, shower=None, fireball=False):
+        a = self.get_allocation()
+        self.stars.append(make_star(a.width, a.height, delay, self.radiant(shower) if shower else None, fireball))
+        if self.tick is None:
+            self.tick = self.add_tick_callback(self.redraw)
+        self.redraw()
+
+    def redraw(self, *_):
+        for star in self.stars:                  # just where stars are, not the screen
+            self.queue_draw_area(*star.box)
+        return True
+
+    def on_draw(self, _, cr):
+        cr.set_operator(cairo.OPERATOR_SOURCE)
+        cr.set_source_rgba(0, 0, 0, 0)
+        cr.paint()
+        cr.set_operator(cairo.OPERATOR_OVER)
+        now = self.get_frame_clock().get_frame_time() / 1e6
+        # A star that ends is cleared in this frame (its box is in the redrawn area).
+        alive = [s for s in self.stars if s.draw(cr, now)]
+        for s in self.stars:                     # a fireball's fragments go on alone
+            alive += s.fragments
+            s.fragments = []
+        self.stars = alive
+        if not self.stars and self.tick is not None:
+            self.remove_tick_callback(self.tick)       # idle again: no more frames
+            self.tick = None
+        return True
+
+
+class App:
+    def __init__(self):
+        self.skies = {}
+        display = Gdk.Display.get_default()
+        for i in range(display.get_n_monitors()):
+            self.added(display, display.get_monitor(i))
+        display.connect('monitor-added', self.added)
+        display.connect('monitor-removed', self.removed)
+        GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, self.now)
+        GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, Gtk.main_quit)
+        self.schedule()
+
+    def added(self, _, monitor):
+        self.skies[monitor] = Sky(monitor)
+
+    def removed(self, _, monitor):
+        sky = self.skies.pop(monitor, None)
+        if sky:
+            sky.destroy()
+
+    def shower(self, n, shower=None, fireball=False):
+        skies = list(self.skies.values())
+        for i in range(n if skies else 0):        # no screen (lid shut, none plugged): none
+            # one at once falls alone; a crowd falls over a few seconds
+            delay = 0 if i == 0 else random.uniform(0, min(4, 0.15 * n))
+            random.choice(skies).fall(delay, shower, fireball)
+
+    def rates(self, s):
+        """How much more often than a quiet night, and the showers behind it."""
+        active = activity(dt.date.today()) if s['showers'] else {}
+        return 1 + sum(active.values()) / SPORADIC, active
+
+    def schedule(self):
+        s = settings()
+        if s['every'] > 0:
+            boost, _ = self.rates(s)
+            wait = random.expovariate(boost / s['every'])
+        else:
+            wait = 60                                  # off: look again in a minute
+        GLib.timeout_add(int(min(max(1, wait), 86400) * 1000), self.fire)   # at most a day (GLib takes ms in 32 bits: ~49 days)
+
+    def fire(self):
+        try:
+            self.fall_now()
+        finally:
+            self.schedule()                            # whatever happened, the next one
+        return False
+
+    def fall_now(self):
+        s, skies = settings(), list(self.skies.values())
+        if s['every'] > 0 and skies:
+            boost, active = self.rates(s)
+            for _ in range(s['count']):
+                # a shower's share of the stars is its share of the rate
+                pick = random.uniform(0, boost * SPORADIC)
+                shower = None
+                for name, rate in active.items():
+                    pick -= rate
+                    if pick < 0:
+                        shower = name
+                        break
+                fireball = s['fireballs'] and random.random() < 1 / 50
+                random.choice(skies).fall(0, shower, fireball)
+
+    def now(self):
+        try:
+            command = parse(open(NOW).read().split())
+        except OSError:
+            command = None
+        try:
+            if command:
+                self.shower(command[1], shower=command[2] if command[0] == 'shower' else None,
+                            fireball=command[0] == 'fireball')
+        except Exception:
+            traceback.print_exc()                      # a failed star, not a lost signal
+        return True                                    # keep taking SIGUSR1 (else it kills)
+
+
+USAGE = 'usage: shooting-stars [now [N] | fireball | shower NAME [N]]'
+
+
+def main():
+    args = sys.argv[1:]
+    if args:
+        if not parse(args):
+            sys.exit(USAGE + '\nshowers: ' + ' '.join(SHOWERS))
+        with open(NOW, 'w') as f:
+            f.write(' '.join(args))
+        try:
+            pid = int(open(PID).read())
+            argv = open(f'/proc/{pid}/cmdline', 'rb').read().rstrip(b'\0').split(b'\0')
+            # only this script, running as the sky (a stale pid may be anything)
+            if len(argv) == 2 and os.path.realpath(argv[1]) == os.path.realpath(__file__).encode():
+                os.kill(pid, signal.SIGUSR1)
+                return
+        except (OSError, ValueError, IndexError):
+            pass
+        sys.exit('shooting-stars is not running')
+    App()
+    with open(PID, 'w') as f:                  # only now can it take "now"
+        f.write(f'{os.getpid()}\n')
+    Gtk.main()
+
+
+if __name__ == '__main__':
+    main()

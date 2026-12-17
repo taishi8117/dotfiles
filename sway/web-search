@@ -1,0 +1,23 @@
+#!/bin/sh
+# Super+Space: web search in fuzzel, driving bin/rofi-web-search.py (shared
+# with Charon, where rofi drives it). Each step: the script either opens the
+# search in Chrome and prints nothing, or prints a list (suggestions for
+# "query!") to choose from, and the choice goes back to it.
+search=$HOME/dotfiles/bin/rofi-web-search.py
+# Searches open in the main Chrome profile (sway/chrome-as); "map" searches
+# in the Yale one.
+browser() {
+  case ${1#"${1%%[![:space:]]*}"} in   # as the search does, ignore leading spaces
+    'map '*) echo "$HOME/.config/sway/chrome-as --as aya.yale.edu" ;;
+    *)       echo "$HOME/.config/sway/chrome-as" ;;
+  esac
+}
+# Prefixes as the script lists them ("!!--  jp: Google Japanese"), for the hint.
+prefixes=$("$search" '' | sed -n 's/^!!-- *\([a-z]*\):.*/\1/p' | paste -sd' ')
+q=$(fuzzel --dmenu --prompt-only='search › ' \
+      --placeholder="$prefixes …  end with ! for suggestions") || exit 0
+while [ -n "$q" ]; do
+  list=$(WEB_SEARCH_BROWSER=$(browser "$q") "$search" "$q") || exit 1
+  [ -n "$list" ] || exit 0            # it opened the search
+  q=$(printf '%s\n' "$list" | fuzzel --dmenu --prompt='› ') || exit 0
+done

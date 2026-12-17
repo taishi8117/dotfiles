@@ -1,0 +1,22 @@
+#!/bin/sh
+# Dim every window except the focused one; Sway has no setting for this.
+# Started once by 40-look.conf; it ends with the Sway session.
+# "sway-dim toggle" (Super+D) turns dimming off or back on; the choice is
+# kept across restarts in $off.
+dim=${SWAY_DIM_OPACITY:-0.75}
+off=${XDG_STATE_HOME:-$HOME/.local/state}/sway-dim-off
+
+apply() {  # $1: id of the focused window
+  if [ -e "$off" ]; then swaymsg -q "[all] opacity 1"
+  else swaymsg -q "[all] opacity $dim; [con_id=$1] opacity 1"; fi
+}
+
+if [ "$1" = toggle ]; then
+  if [ -e "$off" ]; then rm -f "$off"; else mkdir -p "${off%/*}" && : > "$off"; fi
+  apply "$(swaymsg -t get_tree | jq '.. | objects | select(.focused? == true) | .id' | head -1)"
+  exit
+fi
+
+swaymsg -t subscribe -m '["window"]' |
+  jq --unbuffered -r 'select(.change == "focus") | .container.id' |
+  while read -r id; do apply "$id"; done

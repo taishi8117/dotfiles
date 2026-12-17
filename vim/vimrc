@@ -21,8 +21,6 @@ if has("nvim")
     endif
 endif
 
-let g:coc_node_path = '/home/ubuntu/.nvm/versions/node/v20.19.1/bin/node'
-
 " -----------------------------------------------------------------------------------------
 
 

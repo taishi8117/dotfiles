@@ -1,9 +1,9 @@
 ############################## Alias Settings ##################################
-alias sirius-ssh='ssh sirius@71.145.208.119 -p 2222'
 
 alias rg='rg -p'
 alias less='less -RFX'
 alias grep='grep --color=auto'
+alias -g JL='| jq -C . | less -RFX'
 alias -g L='| less'
 alias -g H='| head'
 alias -g G='| grep'
@@ -55,3 +55,9 @@ alias ta='t attach -t'
 function cl () {
   ccat $1 | less
 }
+
+# open PATH|URL...: like macOS open, in the default app (folders in the file
+# manager); no argument opens the current folder. Returns at once.
+if (( $+commands[gio] )) && [[ $OSTYPE != darwin* ]]; then
+  open() { gio open "${@:-.}" }
+fi

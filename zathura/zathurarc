@@ -1,0 +1,35 @@
+# Zathura (PDF viewer) in the Senri night palette (sway/config.d/40-look.conf).
+set font                    "Ioskeley Mono Term 10"
+set selection-clipboard     clipboard
+set adjust-open             width
+set guioptions              ""
+set statusbar-h-padding     8
+set statusbar-v-padding     4
+
+set default-bg              "#1C1A17"
+set default-fg              "#CFC9BA"
+set statusbar-bg            "#0E0D0B"
+set statusbar-fg            "#9A9284"
+set inputbar-bg             "#0E0D0B"
+set inputbar-fg             "#EFECE1"
+set notification-bg         "#0E0D0B"
+set notification-fg         "#EFECE1"
+set notification-error-bg   "#0E0D0B"
+set notification-error-fg   "#D27C70"
+set notification-warning-bg "#0E0D0B"
+set notification-warning-fg "#EFECE1"
+set highlight-color         "rgba(143,160,122,0.35)"
+set highlight-active-color  "rgba(210,124,112,0.45)"
+set completion-bg           "#1C1A17"
+set completion-fg           "#CFC9BA"
+set completion-highlight-bg "#4A5440"
+set completion-highlight-fg "#EFECE1"
+set index-bg                "#1C1A17"
+set index-fg                "#CFC9BA"
+set index-active-bg         "#4A5440"
+set index-active-fg         "#EFECE1"
+
+# Ctrl+R: dark pages (page colours inverted, recoloured to the palette).
+set recolor-lightcolor      "#1C1A17"
+set recolor-darkcolor       "#CFC9BA"
+set recolor-keephue         true

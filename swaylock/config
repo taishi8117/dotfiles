@@ -1,0 +1,41 @@
+# Orion lock screen: the star map from wallpaper/orion-sky, with Alnilam (the
+# middle of the belt) drawn by swaylock as its indicator, always visible at the
+# centre of each screen. A 6 px dot: koke flickers as you type, koke while
+# checking, akane when wrong. No words, no keyboard layout.
+image=~/.local/share/backgrounds/orion-lock.png
+scaling=fill
+color=0E0D0B
+indicator-idle-visible
+indicator-radius=2
+indicator-thickness=2
+hide-keyboard-layout
+disable-caps-lock-text
+font=Ioskeley Mono Term
+
+# 73726C is Alnilam's brightness in the star map (cream at 45% on the ground).
+inside-color=73726C
+ring-color=73726C
+inside-clear-color=73726C
+ring-clear-color=73726C
+inside-caps-lock-color=73726C
+ring-caps-lock-color=73726C
+inside-ver-color=8FA07A
+ring-ver-color=8FA07A
+inside-wrong-color=D27C70
+ring-wrong-color=D27C70
+key-hl-color=8FA07A
+caps-lock-key-hl-color=8FA07A
+bs-hl-color=9A9284
+caps-lock-bs-hl-color=9A9284
+
+line-color=00000000
+line-clear-color=00000000
+line-caps-lock-color=00000000
+line-ver-color=00000000
+line-wrong-color=00000000
+separator-color=00000000
+text-color=00000000
+text-clear-color=00000000
+text-caps-lock-color=00000000
+text-ver-color=00000000
+text-wrong-color=00000000

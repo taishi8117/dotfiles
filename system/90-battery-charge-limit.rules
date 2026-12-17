@@ -1,0 +1,8 @@
+# Battery charge limit (ThinkPad): charge only below 75 %, stop at 80 %.
+# Set when the battery appears (each boot); the two files are made writable by
+# the wheel group so the power menu (sway/settings power) can lift the limit
+# for one full charge. Install: sudo sh system/install-rules.sh
+SUBSYSTEM=="power_supply", KERNEL=="BAT0", ACTION=="add", \
+  ATTR{charge_control_start_threshold}="75", ATTR{charge_control_end_threshold}="80", \
+  RUN+="/usr/bin/chgrp wheel /sys%p/charge_control_start_threshold /sys%p/charge_control_end_threshold", \
+  RUN+="/usr/bin/chmod g+w /sys%p/charge_control_start_threshold /sys%p/charge_control_end_threshold"

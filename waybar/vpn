@@ -1,0 +1,11 @@
+#!/bin/sh
+# The Tailscale exit node in use, if any: the one place that names it.
+#   vpn        the bar segment: "vpn Tokyo" (a Mullvad node's city, or your
+#              own node's name); nothing without an exit node
+#   vpn name   plain text for waybar/net's tooltip: "Tokyo · jp-tyo-wg-002"
+tailscale status --json 2>/dev/null | jq -r --arg mode "${1:-bar}" '
+  .Peer[]? | select(.ExitNode)
+  | (.DNSName | split(".")[0]) as $host
+  | (.Location.City // $host) as $place
+  | if $mode == "name" then (if $place == $host then $host else "\($place) · \($host)" end)
+    else "<span color=\"#9A9284\">vpn</span> <span color=\"#8FA07A\">\($place | @html)</span>" end'
