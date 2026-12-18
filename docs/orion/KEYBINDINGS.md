@@ -83,8 +83,11 @@
 - About every 5 minutes a shooting star crosses it; more often around the real
   meteor showers, flying out of their radiants (the Orionids from beside
   Betelgeuse in October, the Geminids from above Castor in December). About one
-  in 50 is a fireball. Tune or turn off in `~/.config/shooting-stars.conf`
-  (`every = 300`, `count = 1`, `showers = on`, `fireballs = on`).
+  in 50 is a fireball.
+- About every 4 minutes one of the bright stars glints: it slowly swells and
+  fades back, tinted toward its real colour (Betelgeuse orange, Rigel blue-white).
+- Tune or turn off in `~/.config/shooting-stars.conf` (`every = 300`,
+  `count = 1`, `showers = on`, `fireballs = on`, `glints = 240`).
 - Try it on an empty workspace: `~/.config/sway/shooting-stars now 20`,
-  `… fireball`, or `… shower orionids` (also quadrantids, lyrids, eta-aquariids,
+  `… fireball`, `… glint`, or `… shower orionids` (also quadrantids, lyrids, eta-aquariids,
   perseids, leonids, geminids, ursids).

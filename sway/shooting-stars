@@ -13,9 +13,14 @@ Orionids from beside Betelgeuse in October, the Geminids from beside Castor
 in December. About one star in 50 is a fireball: slower, brighter, tinted,
 flaring and breaking up at the end.
 
-  shooting-stars                  run (sway starts it; one per session)
+Now and then one of the wallpaper's bright stars glints: it swells over a
+second and a half and fades back over two and a half, tinted at its peak
+toward its real colour (Betelgeuse orange, Rigel blue-white).
+
+  shooting-stars                  run (as a service; one per session)
   shooting-stars now [N]          N stars right away (default 1; 50 is mayhem)
   shooting-stars fireball         a fireball right away
+  shooting-stars glint            a bright star glints right away
   shooting-stars shower NAME [N]  N stars (default 20) from a shower's radiant
                                   (quadrantids lyrids eta-aquariids perseids
                                   orionids leonids geminids ursids)
@@ -26,6 +31,7 @@ Settings, read before each wait (an edit applies from the next star):
   count = 1         stars at a time
   showers = on      busier around the real showers, from their radiants
   fireballs = on    about one star in 50 is a fireball
+  glints = 240      mean seconds between glints; 0 = none
 """
 import datetime as dt
 import importlib.machinery
@@ -47,7 +53,7 @@ from gi.repository import Gdk, GLib, GLibUnix, Gtk, GtkLayerShell  # noqa: E402
 CONF = os.path.expanduser('~/.config/shooting-stars.conf')
 RUN = os.environ['XDG_RUNTIME_DIR']
 PID, NOW = os.path.join(RUN, 'shooting-stars.pid'), os.path.join(RUN, 'shooting-stars.now')
-DEFAULTS = {'every': 300.0, 'count': 1, 'showers': True, 'fireballs': True}
+DEFAULTS = {'every': 300.0, 'count': 1, 'showers': True, 'fireballs': True, 'glints': 240.0}
 MOST = 500        # stars at once, from the settings or a command
 TINTS = ((0.55, 0.95, 0.65), (1.0, 0.68, 0.42))     # magnesium green, sodium orange
 # name: peak (month, day), rate at peak (ZHR), days at half rate either side,
@@ -57,6 +63,12 @@ SHOWERS = {'quadrantids': ((1, 3), 110, 0.5, (15.33, 49)), 'lyrids': ((4, 22), 1
            'orionids': ((10, 21), 20, 3.0, (6.33, 16)), 'leonids': ((11, 17), 15, 1.0, (10.27, 22)),
            'geminids': ((12, 14), 150, 1.5, (7.47, 33)), 'ursids': ((12, 22), 10, 0.7, (14.47, 76))}
 SPORADIC = 30     # a shower at this rate doubles how often stars come
+# The stars that glint, and the colour each turns toward at its peak
+GLINTS = {'Betelgeuse': (1.0, 0.62, 0.38), 'Aldebaran': (1.0, 0.70, 0.45),
+          'Pollux': (1.0, 0.82, 0.60), 'Capella': (1.0, 0.92, 0.74),
+          'Procyon': (1.0, 0.97, 0.86), 'Sirius': (0.80, 0.87, 1.0),
+          'Castor': (0.80, 0.87, 1.0), 'Rigel': (0.70, 0.80, 1.0),
+          'Bellatrix': (0.68, 0.78, 1.0), 'Adhara': (0.68, 0.78, 1.0)}
 
 
 def load_sky():
@@ -71,6 +83,8 @@ def load_sky():
 
 SKY = load_sky()
 CREAM = tuple(c / 255 for c in SKY.CREAM)
+# name: (ra, dec, magnitude, strength) as the wallpaper draws it
+STARS = {n: rest for n, *rest in SKY.with_strength(SKY.ORION, SKY.NEIGHBOURS)}
 
 
 def settings():
@@ -92,8 +106,8 @@ def settings():
 
 
 def parse(words):
-    """A command: ('now', N), ('fireball', 1) or ('shower', N, NAME); None if
-    it isn't one. The command line and the running sky both read it here."""
+    """A command: ('now', N), ('fireball', 1), ('glint', 1) or ('shower', N,
+    NAME); None if it isn't one. The command line and the running sky both read it here."""
     def number(ws, default):
         if not ws:
             return default
@@ -103,8 +117,8 @@ def parse(words):
     if words[:1] == ['now'] and len(words) <= 2:
         n = number(words[1:], 1)
         return ('now', n) if n is not None else None
-    if words == ['fireball']:
-        return ('fireball', 1)
+    if words in (['fireball'], ['glint']):
+        return (words[0], 1)
     if words[:1] == ['shower'] and 2 <= len(words) <= 3 and words[1] in SHOWERS:
         n = number(words[2:], 20)
         return ('shower', n, words[1]) if n is not None else None
@@ -193,6 +207,34 @@ class Star:
         return True
 
 
+class Glint:
+    """A wallpaper star at (x, y), drawn with radius r, swelling and fading
+    back, its colour turning toward its real one at the peak."""
+    RISE, FALL, HALO = 1.5, 2.5, 6
+
+    def __init__(self, x, y, r, colour):
+        self.x, self.y, self.r, self.colour = x, y, r, colour
+        self.start, self.fragments = GLib.get_monotonic_time() / 1e6, []   # clock: as Star's
+        m = r * self.HALO + 2
+        self.box = (int(x - m), int(y - m), int(2 * m) + 2, int(2 * m) + 2)
+
+    def draw(self, cr, now):
+        t = now - self.start
+        if t >= self.RISE + self.FALL:
+            return False
+        u = t / self.RISE if t < self.RISE else 1 - (t - self.RISE) / self.FALL
+        g = max(0.0, u) ** 2 * (3 - 2 * max(0.0, u))   # eased in and out
+        tint = tuple(c + (k - c) * 0.6 * g for c, k in zip(CREAM, self.colour))
+        halo = self.r * self.HALO
+        light = cairo.RadialGradient(self.x, self.y, 0, self.x, self.y, halo)
+        for at, a in ((0, 0.85), (1.3 / self.HALO, 0.5), (2.5 / self.HALO, 0.12), (1, 0)):
+            light.add_color_stop_rgba(at, *tint, a * g)
+        cr.set_source(light)
+        cr.arc(self.x, self.y, halo, 0, 2 * math.pi)
+        cr.fill()
+        return True
+
+
 def make_star(w, h, delay, radiant=None, fireball=False):
     """A star on a w x h screen: from anywhere in the upper sky, falling at a
     shallow angle; or, given a radiant (screen x, y, maybe off-screen), flying
@@ -237,18 +279,37 @@ class Sky(Gtk.Window):
         self.show_all()
         self.input_shape_combine_region(cairo.Region())  # clicks go through
 
-    def radiant(self, name):
-        """A shower's radiant on this screen, where the wallpaper's sky has
-        it: the scene is laid out in SKY.SCENE units, filled (centred, cropped)."""
-        ra, dec = SHOWERS[name][3]
-        x, y = SKY.projector(SKY.DESKTOP, SKY.angle_now() or 0.0)(ra, dec)
+    def place(self, ra, dec, angle):
+        """Where the wallpaper on this screen, drawn at lean angle (its own,
+        SKY.shown_angle()), shows a point of the sky, and its scale: the scene
+        in SKY.SCENE units, filled (centred, cropped)."""
+        x, y = SKY.projector(SKY.DESKTOP, angle)(ra, dec)
         (sw, sh), a = SKY.SCENE, self.get_allocation()
         k = max(a.width / sw, a.height / sh)
-        return (a.width - sw * k) / 2 + x * k, (a.height - sh * k) / 2 + y * k
+        return (a.width - sw * k) / 2 + x * k, (a.height - sh * k) / 2 + y * k, k
 
     def fall(self, delay, shower=None, fireball=False):
         a = self.get_allocation()
-        self.stars.append(make_star(a.width, a.height, delay, self.radiant(shower) if shower else None, fireball))
+        radiant = self.place(*SHOWERS[shower][3], SKY.shown_angle() or 0.0)[:2] if shower else None
+        self.animate(make_star(a.width, a.height, delay, radiant, fireball))
+
+    def glint(self):
+        """One of the bright stars this screen shows (the lean and a screen's
+        shape crop some) glints; False if it shows none, or if where the
+        image's stars are isn't known (no lean in it): never on bare sky."""
+        a, seen, angle = self.get_allocation(), [], SKY.shown_angle()
+        for name in GLINTS if angle is not None else ():
+            x, y, k = self.place(*STARS[name][:2], angle)
+            if 0 <= x < a.width and 0 <= y < a.height:
+                seen.append((name, x, y, k))
+        if not seen:
+            return False
+        name, x, y, k = random.choice(seen)
+        self.animate(Glint(x, y, SKY.dot(SKY.DESKTOP, *STARS[name][2:])[0] * k, GLINTS[name]))
+        return True
+
+    def animate(self, thing):
+        self.stars.append(thing)
         if self.tick is None:
             self.tick = self.add_tick_callback(self.redraw)
         self.redraw()
@@ -287,6 +348,7 @@ class App:
         GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, self.now)
         GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, Gtk.main_quit)
         self.schedule()
+        self.schedule_glint()
 
     def added(self, _, monitor):
         self.skies[monitor] = Sky(monitor)
@@ -310,18 +372,28 @@ class App:
 
     def schedule(self):
         s = settings()
-        if s['every'] > 0:
-            boost, _ = self.rates(s)
-            wait = random.expovariate(boost / s['every'])
-        else:
-            wait = 60                                  # off: look again in a minute
-        GLib.timeout_add(int(min(max(1, wait), 86400) * 1000), self.fire)   # at most a day (GLib takes ms in 32 bits: ~49 days)
+        self.later(s['every'] / self.rates(s)[0], self.fall_now, self.schedule)
 
-    def fire(self):
+    def schedule_glint(self):
+        self.later(settings()['glints'], self.glint_if_on, self.schedule_glint)
+
+    def glint_if_on(self):
+        if settings()['glints'] > 0:                   # turned off since: none
+            self.glint_now()
+
+    def later(self, mean, act, again):
+        """act after a random wait averaging mean seconds, then again(); with
+        mean 0 (off), just look again in a minute."""
+        wait = random.expovariate(1 / mean) if mean > 0 else 60
+        GLib.timeout_add(int(min(max(1, wait), 86400) * 1000), self.fire,   # at most a day (GLib takes ms in 32 bits: ~49 days)
+                         act if mean > 0 else None, again)
+
+    def fire(self, act, again):
         try:
-            self.fall_now()
+            if act:
+                act()
         finally:
-            self.schedule()                            # whatever happened, the next one
+            again()                                    # whatever happened, the next one
         return False
 
     def fall_now(self):
@@ -340,13 +412,20 @@ class App:
                 fireball = s['fireballs'] and random.random() < 1 / 50
                 random.choice(skies).fall(0, shower, fireball)
 
+    def glint_now(self):
+        skies = list(self.skies.values())
+        random.shuffle(skies)
+        any(sky.glint() for sky in skies)               # the first screen with one to show
+
     def now(self):
         try:
             command = parse(open(NOW).read().split())
         except OSError:
             command = None
         try:
-            if command:
+            if command and command[0] == 'glint':
+                self.glint_now()
+            elif command:
                 self.shower(command[1], shower=command[2] if command[0] == 'shower' else None,
                             fireball=command[0] == 'fireball')
         except Exception:
@@ -354,7 +433,7 @@ class App:
         return True                                    # keep taking SIGUSR1 (else it kills)
 
 
-USAGE = 'usage: shooting-stars [now [N] | fireball | shower NAME [N]]'
+USAGE = 'usage: shooting-stars [now [N] | fireball | glint | shower NAME [N]]'
 
 
 def main():

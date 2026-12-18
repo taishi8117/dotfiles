@@ -1,0 +1,10 @@
+[Unit]
+Description=Japanese input (fcitx5 + Mozc)
+
+[Service]
+ExecStart=/usr/bin/fcitx5 -r
+# In the foreground (no -d), so systemd follows it; -r replaces a copy that
+# D-Bus started while this one was restarting.
+
+[Install]
+WantedBy=graphical-session.target

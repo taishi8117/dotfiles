@@ -1,11 +1,18 @@
 #!/bin/sh
-# "Awake": no automatic lock or screen-off (sway/config.d/90-swayidle.conf
-# checks this file). Lives in the runtime dir, so it ends at logout/restart.
-# No argument: print "awake" while on, nothing otherwise. "toggle": switch.
+# "Awake": no automatic lock or screen-off (sway/swayidle checks this file). Lives in the runtime dir, so it ends at logout/restart.
+# No argument: print "awake" while on, nothing otherwise; and "no auto-lock"
+# (class off, red in style.css) while the lock service isn't running: it is
+# coming back, or keeps failing (the tooltip says where to look). Waybar reads
+# plain lines as text, tooltip, class.
+# "toggle": switch.
 f=$XDG_RUNTIME_DIR/awake
 if [ "$1" = toggle ]; then
   if [ -e "$f" ]; then rm -f "$f"; else : > "$f"; fi
   pkill --signal SIGRTMIN+9 -x waybar
+elif ! systemctl --user is-active -q orion-swayidle; then
+  echo "no auto-lock"
+  echo "The automatic lock isn't running: journalctl --user -u orion-swayidle"
+  echo off
 elif [ -e "$f" ]; then
   echo awake
 fi

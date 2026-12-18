@@ -1,0 +1,15 @@
+#!/bin/sh
+# Lock after 5 minutes idle and turn the screens off a minute later, both
+# skipped while "awake" is on (Super+A: waybar/awake); with the lock up,
+# screens go off after a minute. Locking before sleep (lid close) always
+# happens. Run by orion-swayidle.service, which restarts it if it dies.
+LT=300 ST=60
+exec swayidle -w \
+    timeout $LT '[ -e "$XDG_RUNTIME_DIR/awake" ] || swaylock -f' \
+    timeout $((LT + ST)) '[ -e "$XDG_RUNTIME_DIR/awake" ] || swaymsg "output * power off"' \
+                  resume 'swaymsg "output * power on"'  \
+    timeout $ST 'pgrep -xu "$USER" swaylock >/dev/null && swaymsg "output * power off"' \
+         resume 'pgrep -xu "$USER" swaylock >/dev/null && swaymsg "output * power on"'  \
+    before-sleep 'swaylock -f' \
+    lock 'swaylock -f' \
+    unlock 'pkill -xu "$USER" -SIGUSR1 swaylock'

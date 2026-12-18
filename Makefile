@@ -42,10 +42,17 @@ sway_install:
 	ln -sfn $(DOTFILES_DIR)/sway/scratchpad $(HOME)/.config/sway/scratchpad
 	ln -sfn $(DOTFILES_DIR)/wallpaper/orion-sky $(HOME)/.config/sway/orion-sky
 	ln -sfn $(DOTFILES_DIR)/sway/shooting-stars $(HOME)/.config/sway/shooting-stars
-	command -v wtype >/dev/null && ln -sfn $(DOTFILES_DIR)/alacritty/orion.toml $(HOME)/.config/alacritty/orion.toml || echo '[!] install wtype, then rerun: Ctrl+Shift+V paste needs it'
-	mkdir -p $(HOME)/.config/systemd/user
-	ln -sfn $(DOTFILES_DIR)/sway/claude-inbox.service $(HOME)/.config/systemd/user/claude-inbox.service
-	systemctl --user daemon-reload && systemctl --user enable --now claude-inbox.service
+	ln -sfn $(DOTFILES_DIR)/alacritty/orion.toml $(HOME)/.config/alacritty/orion.toml
+	command -v wtype >/dev/null || echo '[!] install wtype: Ctrl+Shift+V paste (alacritty/orion.toml) needs it'
+	ln -sfn $(DOTFILES_DIR)/sway/swayidle $(HOME)/.config/sway/swayidle
+	# Session programs run as user services that come back if they die
+	# (sway/systemd); enabled here, started at the next login (starting them
+	# now would run a second copy beside those an older config exec'd).
+	for u in $(DOTFILES_DIR)/sway/systemd/*.service; do ln -sfn $$u $(HOME)/.config/systemd/user/; done
+	for d in orion- claude-inbox waybar; do mkdir -p $(HOME)/.config/systemd/user/$$d.service.d; \
+		ln -sfn $(DOTFILES_DIR)/sway/systemd/orion-restart.conf $(HOME)/.config/systemd/user/$$d.service.d/restart.conf; done
+	systemctl --user daemon-reload && systemctl --user enable waybar.service $(notdir $(wildcard $(DOTFILES_DIR)/sway/systemd/*.service))
+	ln -sfn $(DOTFILES_DIR)/sway/config.d/90-bar.conf $(HOME)/.config/sway/config.d/90-bar.conf
 	ln -sfn $(DOTFILES_DIR)/waybar $(HOME)/.config/waybar
 	ln -sfn $(DOTFILES_DIR)/dunst/dunstrc $(HOME)/.config/dunst/dunstrc
 	ln -sfn $(DOTFILES_DIR)/rofi/config.rasi $(HOME)/.config/rofi/config.rasi

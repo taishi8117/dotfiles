@@ -1,6 +1,6 @@
 #!/bin/sh
 # Dim every window except the focused one; Sway has no setting for this.
-# Started once by 40-look.conf; it ends with the Sway session.
+# Runs as orion-sway-dim.service, with the Sway session.
 # "sway-dim toggle" (Super+D) turns dimming off or back on; the choice is
 # kept across restarts in $off.
 dim=${SWAY_DIM_OPACITY:-0.75}

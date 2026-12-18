@@ -17,7 +17,8 @@ journalctl -b | grep gkr-pam      # "...unlocked keyring"
 ```sh
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export SWAYSOCK=$(ls $XDG_RUNTIME_DIR/sway-ipc.*.sock)
-pgrep -a 'waybar|sway-dim|dunst|fcitx5'           # all running
+systemctl --user list-units --state=failed,activating 'orion-*' claude-inbox waybar   # none: all running
+pgrep -a 'waybar$|swayidle|fcitx5|dunst'           # one of each
 pgrep -af 'orion-sky --follow|shooting-stars'      # the desktop sky: one of each
 pgrep swaynag || echo "config loaded cleanly"      # no Sway config errors
 swaymsg -t get_outputs | jq '.[].scale'            # 1.6

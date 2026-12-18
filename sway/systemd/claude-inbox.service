@@ -1,15 +1,11 @@
 # Notifies when a Claude Code agent finishes or waits on you (claude-inbox
-# watch). Runs with the graphical session, whose environment Fedora's Sway
-# imports, and comes back if it dies.
+# watch). Runs with the graphical session, and comes back if it dies
+# (orion-restart.conf, its drop-in).
 [Unit]
 Description=Claude Code agent notifications
-PartOf=graphical-session.target
-After=graphical-session.target
 
 [Service]
 ExecStart=%h/.config/sway/claude-inbox watch
-Restart=always
-RestartSec=10
 
 [Install]
 WantedBy=graphical-session.target

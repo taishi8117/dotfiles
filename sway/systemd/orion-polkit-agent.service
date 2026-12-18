@@ -1,0 +1,13 @@
+[Unit]
+Description=Password prompts for system actions (MATE's polkit agent)
+
+[Service]
+ExecStart=/usr/libexec/polkit-mate-authentication-agent-1
+# MATE's agent shows PAM messages such as the fingerprint prompt inside its
+# dialog; LXQt's (Fedora's default) opened a separate box that had to be
+# closed each time. Needs the mate-polkit package. It ignores the GSettings
+# dark theme the other GTK 3 apps follow (checked 2026-12-16), hence the variable.
+Environment=GTK_THEME=Adwaita:dark
+
+[Install]
+WantedBy=graphical-session.target

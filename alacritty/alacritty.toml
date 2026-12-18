@@ -93,9 +93,6 @@ multiplier = 3
 save_to_clipboard = false
 semantic_escape_chars = ",│`|:\"' ()[]{}<>"
 
-[window]
-opacity = 1.0
-
 [[keyboard.bindings]]
 key = "Return"
 mods = "Shift"

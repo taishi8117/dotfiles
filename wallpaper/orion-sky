@@ -9,8 +9,8 @@ as it sets (the place comes from waybar/weather's answer; without it, upright).
 
   orion-sky [OUTDIR] [WIDTHxHEIGHT]   (default ~/.local/share/backgrounds 3840x2400:
                                        16:10, sharp on the 4K monitor, shrunk on the laptop)
-  orion-sky --follow                  (sway starts it) keep the desktop's lean current:
-                                       every 10 minutes, redrawn once it has moved 2 degrees
+  orion-sky --follow                  (a service) keep the desktop's lean current:
+                                       checked every minute, redrawn once it has moved 2 degrees
 
 orion-desktop.png  small, upper right, for the desktop.
 orion-lock.png     larger, centred on Alnilam, joined by the usual stick figure in
@@ -96,12 +96,24 @@ def projector(scene, angle):
     return project
 
 
+def with_strength(stars, faint):
+    """Each star to draw with its strength: 1 for stars, 0.5 for faint."""
+    return [(*st, 1.0) for st in stars] + [(*st, 0.5) for st in faint]
+
+
+def dot(scene, mag, strength):
+    """A star's radius (SCENE units) and opacity as drawn: strength 1 for
+    Orion, 0.5 for the faint neighbours (smaller and dimmer)."""
+    return (scene[3](mag) / 2 * (0.75 if strength < 1 else 1),
+            max(0.28, 0.62 - mag * 0.1) * strength)
+
+
 def draw(path, width, height, scene, stars=ORION, faint=(), angle=0.0):
     """scene: centre (x, y) in SCENE (1440x900) logical units, pixels per degree, the
     star the scene is centred on, a size rule, stars to leave out, and whether
     to draw the lines. faint: more stars, drawn at half Orion's strength.
     angle: degrees the sky turns clockwise about the centre."""
-    size, skip, lines = scene[3:]
+    skip, lines = scene[4:]
     s = width / SCENE[0]
     img = bytearray(bytes(GROUND) * (width * height))
 
@@ -123,12 +135,12 @@ def draw(path, width, height, scene, stars=ORION, faint=(), angle=0.0):
                 t = dx * ux + dy * uy
                 if gap <= t <= length - gap:
                     blend(px, py, HAIRLINE, min(1.0, max(0.0, half + 0.5 - abs(dx * uy - dy * ux))))
-    for name, ra, dec, mag, strength in [(*st, 1.0) for st in stars] + [(*st, 0.5) for st in faint]:
+    for name, ra, dec, mag, strength in with_strength(stars, faint):
         if name in skip:
             continue
         x, y = pos[name]
-        r = size(mag) * s / 2 * (0.75 if strength < 1 else 1)
-        alpha = max(0.28, 0.62 - mag * 0.1) * strength
+        r, alpha = dot(scene, mag, strength)
+        r *= s
         for py in range(int(y - r - 1), int(y + r + 2)):
             for px in range(int(x - r - 1), int(x + r + 2)):
                 cover = min(1.0, max(0.0, r + 0.5 - ((px + 0.5 - x) ** 2 + (py + 0.5 - y) ** 2) ** 0.5))
@@ -139,13 +151,35 @@ def draw(path, width, height, scene, stars=ORION, faint=(), angle=0.0):
         return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
     with open(path, 'wb') as f:
         f.write(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0))
+                + chunk(b'tEXt', ANGLE_KEY + b'\0' + b'%.3f' % angle)
                 + chunk(b'IDAT', zlib.compress(rows, 9)) + chunk(b'IEND', b''))
 
 
 DESKTOP = ((1060, 380), 11, (5.58, -0.5), lambda m: max(2.0, 5 - m * 0.9), (), False)
 
 
+BACKGROUNDS = os.path.expanduser('~/.local/share/backgrounds')
 DESKTOP_PNG = 'orion-desktop.png'
+ANGLE_KEY = b'orion-sky angle'   # the lean an image was drawn at, kept in the image
+
+
+def shown_angle(path=os.path.join(BACKGROUNDS, DESKTOP_PNG)):
+    """The lean the image at path was drawn at (the follower redraws only
+    every 2 degrees, so this, not angle_now(), is where its stars are), or
+    None if it can't be read."""
+    try:
+        with open(path, 'rb') as f:
+            f.read(8)
+            while True:
+                size, kind = struct.unpack('>I4s', f.read(8))
+                if kind == b'IDAT':
+                    return None
+                data = f.read(size)
+                f.read(4)
+                if kind == b'tEXt' and data.startswith(ANGLE_KEY + b'\0'):
+                    return float(data[len(ANGLE_KEY) + 1:])
+    except (OSError, ValueError, struct.error):
+        return None
 
 
 def angle_now():
@@ -159,13 +193,12 @@ def follow(out, width, height):
     sway show it. Looks every minute (a file read; the clock it sleeps on
     stops in suspend, so a long sleep would leave the lean stale after
     resume). Until the place is known (waybar/weather fetches it after login)
-    the last image stays. Ends with sway, which removes its socket as it exits.
-    The path and ground colour are 40-look.conf's "output * bg", which a sway
+    the last image stays. Runs as orion-sky.service, which stops it with the
+    session. The path and ground colour are 40-look.conf's "output * bg", which a sway
     reload reads again (this keeps that file current)."""
     path, shown = os.path.join(out, DESKTOP_PNG), None
     ground = '#%02X%02X%02X' % GROUND
-    sock = os.environ.get('SWAYSOCK', '')
-    while os.path.exists(sock):
+    while True:
         angle = angle_now()
         if angle is not None and (shown is None or abs(angle - shown) >= 2):
             tmp = f'{path}.{os.getpid()}.png'
@@ -183,7 +216,7 @@ def follow(out, width, height):
 
 def main():
     args = [a for a in sys.argv[1:] if a != '--follow']
-    out = args[0] if args else os.path.expanduser('~/.local/share/backgrounds')
+    out = args[0] if args else BACKGROUNDS
     width, height = map(int, (args[1] if len(args) > 1 else '3840x2400').split('x'))
     os.makedirs(out, exist_ok=True)
     if '--follow' in sys.argv:

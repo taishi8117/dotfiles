@@ -1,0 +1,11 @@
+[Unit]
+Description=Automatic lock and screen-off (sway/swayidle)
+
+[Service]
+ExecStart=%h/.config/sway/swayidle
+# swaylock -f leaves swayidle and stays in this unit: when swayidle ends, kill
+# only swayidle, never a lock screen that is up (it couldn't be unlocked).
+KillMode=process
+
+[Install]
+WantedBy=graphical-session.target

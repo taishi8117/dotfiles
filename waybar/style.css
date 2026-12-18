@@ -36,6 +36,7 @@ tooltip label { color: #EFECE1; font-size: 10pt; padding: 10px 14px; }
 #custom-privacy, #custom-nowplaying, #net, #sys, #custom-dnd, #custom-awake, #custom-weather, #world, #custom-clock { padding: 0 14px; border-left: 1px solid #2E2A25; }
 #custom-net, #custom-vpn, #custom-sys, #custom-world { padding: 0 4px; }
 #custom-dnd, #custom-awake { color: #8FA07A; }
+#custom-awake.off { color: #D27C70; }
 #custom-privacy { color: #D27C70; font-weight: bold; }
 /* Now playing: a long title scrolls in a fixed width ("♪ " + 32 cells of
    8 px; waybar/nowplaying WIDTH), so scrolling can't shift the bar; a short

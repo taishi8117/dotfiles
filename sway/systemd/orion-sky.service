@@ -1,0 +1,8 @@
+[Unit]
+Description=The desktop sky leaning with the real Orion (wallpaper/orion-sky)
+
+[Service]
+ExecStart=%h/.config/sway/orion-sky --follow
+
+[Install]
+WantedBy=graphical-session.target

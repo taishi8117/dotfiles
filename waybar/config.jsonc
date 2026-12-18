@@ -14,13 +14,13 @@
   "custom/privacy": { "exec": "~/.config/waybar/privacy", "return-type": "json", "interval": 3 },
 
   // Every 15 minutes; a failed fetch keeps the last weather and retries in 30 s.
-  "custom/weather": { "exec": "~/.config/waybar/weather", "return-type": "json" },
+  "custom/weather": { "exec": "~/.config/waybar/weather", "restart-interval": 5, "return-type": "json" },
 
   // Now playing (Chrome, mpv, …): a fixed-width ticker (waybar/nowplaying),
   // shown only while something plays or is paused. Click: play/pause; right
   // click: next; middle click: previous.
   "custom/nowplaying": {
-    "exec": "~/.config/waybar/nowplaying",
+    "exec": "~/.config/waybar/nowplaying", "restart-interval": 5,
     "return-type": "json",
     "align": 0,
     "on-click": "playerctl play-pause",
@@ -33,7 +33,7 @@
   // the bar, then the network's name; hover for Wi-Fi, route, latency and the
   // last minute (waybar/net, which runs on and prints every 2 s). The Wi-Fi
   // list is Super+W.
-  "custom/net": { "exec": "~/.config/waybar/net", "return-type": "json" },
+  "custom/net": { "exec": "~/.config/waybar/net", "restart-interval": 5, "return-type": "json" },
   // Shown only while traffic goes through a Tailscale exit node.
   "custom/vpn": {
     "exec": "~/.config/waybar/vpn",
@@ -47,7 +47,7 @@
   // prints every 3 s); hover for the system card. Click: power profile and
   // charge limit (sway/settings power).
   "group/sys": { "orientation": "horizontal", "modules": ["custom/sys"] },
-  "custom/sys": { "exec": "~/.config/waybar/sys", "return-type": "json", "on-click": "~/.config/sway/settings power" },
+  "custom/sys": { "exec": "~/.config/waybar/sys", "restart-interval": 5, "return-type": "json", "on-click": "~/.config/sway/settings power" },
 
   // Shown only while notifications are paused: the number waiting, in koke.
   "custom/dnd": {
@@ -74,7 +74,7 @@
   // still steps more than once).
   "group/world": { "orientation": "horizontal", "modules": ["custom/world"] },
   "custom/world": {
-    "exec": "~/.config/waybar/world",
+    "exec": "~/.config/waybar/world", "restart-interval": 5,
     "return-type": "json",
     "on-scroll-up": "~/.config/waybar/world shift -1",
     "on-scroll-down": "~/.config/waybar/world shift 1",
@@ -86,7 +86,7 @@
   // Click: this month's calendar; scroll: the month before or after
   // (waybar/calendar). Right click: show the last notification again.
   "custom/clock": {
-    "exec": "~/.config/waybar/clock",
+    "exec": "~/.config/waybar/clock", "restart-interval": 5,
     "on-click": "~/.config/waybar/calendar",
     "on-scroll-up": "~/.config/waybar/calendar prev",
     "on-scroll-down": "~/.config/waybar/calendar next",

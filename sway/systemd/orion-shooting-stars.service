@@ -1,0 +1,8 @@
+[Unit]
+Description=Shooting stars and glints over the desktop
+
+[Service]
+ExecStart=%h/.config/sway/shooting-stars
+
+[Install]
+WantedBy=graphical-session.target

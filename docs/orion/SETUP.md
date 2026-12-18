@@ -44,7 +44,7 @@ chsh -s /usr/bin/zsh
 ```
 
 Then log out and back in. (`swaymsg reload` plus `exec zsh` in open shells picks up
-most changes, but not programs sway starts once, such as the desktop sky.)
+most changes, but not the session services below, which start at login.)
 
 ## 3. What `make sway_install` links
 
@@ -61,14 +61,24 @@ most changes, but not programs sway starts once, such as the desktop sky.)
 | `sway/environment.d/60-input-method.conf` | `~/.config/environment.d/` |
 | `sway/fcitx5-profile` | copied once to `~/.config/fcitx5/profile` (fcitx5 rewrites it) |
 | `sway/fcitx5-waylandim.conf` | `~/.config/fcitx5/conf/waylandim.conf` — one virtual keyboard (Chromium apps such as Spotify crashed at start without it) |
-| `wallpaper/orion-sky` | `~/.config/sway/` — sway runs it with `--follow` to keep the desktop leaning with the real Orion |
-| `sway/shooting-stars` | `~/.config/sway/` — shooting stars, meteor showers and fireballs over the desktop |
+| `wallpaper/orion-sky` | `~/.config/sway/` — run with `--follow` (a service) to keep the desktop leaning with the real Orion |
+| `sway/shooting-stars` | `~/.config/sway/` — shooting stars, meteor showers, fireballs and star glints over the desktop |
+| `sway/swayidle` | `~/.config/sway/` — automatic lock and screen-off (a service) |
+| `sway/systemd/*.service` | `~/.config/systemd/user/`, enabled — the session's long-running programs (with Fedora's own `waybar.service`, also enabled) |
+| `sway/systemd/orion-restart.conf` | `~/.config/systemd/user/{orion-,claude-inbox,waybar}.service.d/restart.conf` — each comes back 5 s after it ends, stops at logout |
+| `sway/config.d/90-bar.conf`, `90-swayidle.conf`, `95-autostart-policykit-agent.conf` | `~/.config/sway/config.d/` — empty on purpose: they replace Fedora's files that would start a second bar, swayidle or agent |
+
+If one of those programs crashes it is back within 5 s, and a bar script within
+5 s too (waybar's `restart-interval`). Check them with
+`systemctl --user status 'orion-*' waybar`; restart one by hand with
+`systemctl --user restart waybar` (sway reload no longer restarts the bar). If
+the lock service isn't running, the bar shows "no auto-lock" in red.
 
 `wallpaper/orion-sky` draws `~/.local/share/backgrounds/orion-{desktop,lock}.png`;
 the desktop is redrawn as Orion's real tilt changes; the lock image is fixed,
 centred on Alnilam.
 Shooting stars read `~/.config/shooting-stars.conf` if it exists (`every`,
-`count`, `showers`, `fireballs`; see the top of `sway/shooting-stars`).
+`count`, `showers`, `fireballs`, `glints`; see the top of `sway/shooting-stars`).
 Everything else comes from Fedora's own Sway configuration, which these files
 layer over rather than replace.
 
@@ -96,7 +106,8 @@ layer over rather than replace.
   fingerprint and ask for the password at once. With a `sudo -i` shell open:
   `sudo sh ~/dotfiles/system/install-lid-fingerprint.sh` (adds a lid check,
   system/lid-closed, above each fingerprint line; undo is in the script).
-- Apps: `flatpak --user install flathub io.mpv.Mpv io.github.seadve.Kooha`
+- Apps: `flatpak --user install flathub io.mpv.Mpv io.github.seadve.Kooha org.libreoffice.LibreOffice`
+  (LibreOffice: its own entries make it the app for Word, Excel and PowerPoint files)
   (Flathub's mpv plays H.264/HEVC, which Fedora's ffmpeg-free leaves out);
   `rpm-ostree install zathura zathura-pdf-mupdf fuzzel` (PDFs, colours in zathura/zathurarc; fuzzel for the Super+Space search, sharp and
   with Japanese input, which rofi offers only one of).
@@ -105,7 +116,7 @@ layer over rather than replace.
   it stays awake only with a monitor attached):
   `sudo sh ~/dotfiles/system/install-rules.sh`.
 - Password prompts: `rpm-ostree install mate-polkit`; the dotfiles start MATE's
-  agent instead of LXQt's (`sway/config.d/95-autostart-policykit-agent.conf`).
+  agent instead of LXQt's (`sway/systemd/orion-polkit-agent.service`).
 - Tailscale: `sudo tailscale up` (and `--ssh` only while provisioning remotely).
 - Slack, the desktop app from Flathub (no reboot, sandboxed; `flatpak update`
   updates it):

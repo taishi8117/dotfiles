@@ -28,7 +28,7 @@ NCPU = os.cpu_count() or 1
 
 def read(path, default=''):
     try:
-        with open(path) as f:
+        with open(path, errors='replace') as f:     # a name cut mid-character isn't UTF-8
             return f.read().strip()
     except OSError:
         return default
@@ -41,15 +41,22 @@ def cpu_times():
     return sum(v) - idle, sum(v)
 
 
+def stat(d):
+    """A process's name and its /proc stat fields after the name, or None if
+    it can't be read (it may exit at any moment while we look)."""
+    s = read(f'{d}/stat')
+    if '(' not in s or ')' not in s:
+        return None
+    return s[s.index('(') + 1:s.rindex(')')], s[s.rindex(')') + 2:].split()
+
+
 def proc_ticks():
     """{pid: (name, utime + stime)} for every process we can read."""
     out = {}
     for d in glob.glob('/proc/[0-9]*'):
-        s = read(f'{d}/stat')
-        if ')' in s:
-            name = s[s.index('(') + 1:s.rindex(')')]
-            f = s[s.rindex(')') + 2:].split()
-            out[d] = (name, int(f[11]) + int(f[12]))
+        st = stat(d)
+        if st:
+            out[d] = (st[0], int(st[1][11]) + int(st[1][12]))
     return out
 
 
@@ -66,9 +73,9 @@ def top_mem():
     use = defaultdict(int)
     for d in glob.glob('/proc/[0-9]*'):
         pss = next((l.split()[1] for l in read(f'{d}/smaps_rollup').splitlines() if l.startswith('Pss:')), None)
-        if pss:
-            s = read(f'{d}/stat')
-            use[s[s.index('(') + 1:s.rindex(')')]] += int(pss) * 1024
+        st = stat(d) if pss else None
+        if st:
+            use[st[0]] += int(pss) * 1024
     best = sorted(use.items(), key=lambda kv: -kv[1])[:3]
     return ' · '.join(f'{esc(n)} {gb(b)}' for n, b in best)
 

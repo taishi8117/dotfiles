@@ -1,0 +1,8 @@
+[Unit]
+Description=Dim every window but the focused one
+
+[Service]
+ExecStart=%h/.config/sway/sway-dim
+
+[Install]
+WantedBy=graphical-session.target

@@ -3,6 +3,11 @@
 # Paste, which handles text exactly as always, and sway/paste, which turns an
 # image or copied files into paths (uploaded first when the terminal is on
 # another host) and does nothing when the clipboard holds text.
+
+# The background lets the desktop sky show faintly through; text stays solid.
+[window]
+opacity = 0.9
+
 [[keyboard.bindings]]
 key = "V"
 mods = "Control|Shift"
